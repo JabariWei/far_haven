@@ -80,7 +80,9 @@ observe() {
   done
   if [ -z "$first_ip" ]; then first_ip=$ip; elif [ "$ip" != "$first_ip" ]; then split=1; fi
   printf '  %-16s %s %s\n' "$site" "$ip" "$country"
-  if [ "$country" = CN ]; then warn "$site 检测到中国大陆出口，请确认上游是否直连"; fi
+  if [ "$country" = CN ] || { [[ $country == *"来自于：中国"* ]] && ! [[ $country =~ 来自于：中国[[:space:]]+(香港|澳门|台湾) ]]; }; then
+    warn "$site 检测到中国大陆出口，请确认上游是否直连"
+  fi
 }
 probe() { curl -q --noproxy '*' -4fs -m 8 "$1"; }
 if ipinfo="$(probe https://ipinfo.io/json)" &&

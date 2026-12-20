@@ -4,6 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 run() { printf '\n== %s ==\n' "$*"; "$@"; }
 run bash tests/identity.sh
+run python3 -B tests/egress.py
 run bash tests/desktop-setup.sh
 if [ "$(uname)" = Darwin ]; then
   run /bin/bash tests/mac-instances.sh

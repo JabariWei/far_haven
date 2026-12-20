@@ -118,7 +118,7 @@ function enterWorkbench(item: Instance) {
         </div>
         <p v-if="item.job === 'starting'" class="text-xs text-g-600">首次构建镜像可能需要数十分钟，可稍后回来查看。</p>
         <p v-else-if="item.job && item.job !== 'stopping'" role="alert" class="text-danger text-xs">{{ item.job }}</p>
-        <p v-else-if="item.status === 'ready'" class="text-xs text-g-700">断流保护已启用 · 代理中断时仍可使用桌面</p>
+        <p v-else-if="item.status === 'ready'" class="text-xs text-g-700">出口校验与断流保护已启用 · 非代理或中国出口自动断网</p>
         <p v-else-if="item.status === 'partial'" class="text-xs text-g-700">请检查网关和桌面日志。旧版实例需停止再启动以加载断流保护。</p>
         <div class="mt-auto grid gap-3">
           <div class="flex-cb flex-wrap gap-2">
@@ -156,7 +156,7 @@ function enterWorkbench(item: Instance) {
             <ElInput v-model="draft.http" class="mt-2" type="number" min="1" max="65535" placeholder="留空直连" />
           </label>
         </div>
-        <p class="text-g-700 text-xs">桌面仅通过指定的 SOCKS5 代理联网。代理中断时阻断外网，恢复后新连接自动走代理。构建代理仅用于镜像构建。</p>
+        <p class="text-g-700 text-xs">桌面仅通过已验证的海外全局 SOCKS5 代理联网；检测到直连、分流、中国出口或代理中断时自动断网，本地桌面仍可使用。构建代理仅用于镜像构建。</p>
       </form>
       <div v-else-if="dialog === 'logs'" class="grid gap-3">
         <p class="text-xs text-g-600">net 和 desktop 各最近 100 行</p>

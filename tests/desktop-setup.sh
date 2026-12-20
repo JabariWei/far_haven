@@ -121,7 +121,7 @@ case "${0##*/}" in
           ok) echo '[ "$HOME" = "$T/config" ] && mkdir -p "$HOME/.local/bin" && cp "$T/claude" "$HOME/.local/bin/claude"' ;;
         esac ;;
       https://ipinfo.io/json) printf '{"ip":"192.0.2.1","country":"%s"}\n' "${REGION:-US}"; exit "${NETWORK_RC:-0}" ;;
-      https://myip.ipip.net) echo "当前 IP：${IPIP_ADDR:-192.0.2.1}  来自于：测试" ;;
+      https://myip.ipip.net) echo "当前 IP：${IPIP_ADDR:-192.0.2.1}  来自于：${IPIP_LOC:-测试}" ;;
       https://www.cloudflare.com/cdn-cgi/trace) printf 'ip=%s\nloc=US\n' "${CF_ADDR:-192.0.2.1}" ;;
       *) exit 70 ;;
     esac ;;
@@ -261,6 +261,10 @@ grep -q '中国大陆出口' "$T/out"
 grep -q '出口 IP 不一致' "$T/out"
 IPIP_ADDR=192.0.2.2 run 1 box-check
 grep -q '出口 IP 不一致' "$T/out"
+IPIP_LOC="中国 云南 昆明" run 1 box-check
+grep -q '中国大陆出口' "$T/out"
+IPIP_LOC="中国 香港" run 0 box-check
+grep -q '0 项警告' "$T/out"
 echo 'CapBnd: 0000000000200000' > "$T/proc/self/status"
 run 1 box-check
 grep -q '包含 SYS_ADMIN' "$T/out"

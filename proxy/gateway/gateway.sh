@@ -8,7 +8,20 @@ mark=7451
 
 healthy() {
     [[ -d /sys/class/net/tun0 ]] &&
-        nft list chain inet goldcage output | grep -q 'policy drop'
+        nft list chain inet goldcage output | grep -q 'policy drop' &&
+        nft list chain inet goldcage output | grep -q 'ip daddr @verified'
+}
+
+country_list() {
+    local raw=${1:-} part
+    [[ -n $raw ]] || return 0
+    local IFS=,
+    for part in $raw; do
+        part=${part#"${part%%[![:space:]]*}"}
+        part=${part%"${part##*[![:space:]]}"}
+        [[ -n $part ]] || continue
+        [[ $part =~ ^[A-Za-z]{2}$ ]] || return 1
+    done
 }
 
 ipv4() {
@@ -86,16 +99,12 @@ prepare() {
 }
 
 firewall() {
-    local ssh_rule= gateway target="$ip" verification=
+    local ssh_rule= gateway
     if [[ -n ${EXPECTED_EGRESS_IPV4:-} ]]; then
         ipv4 "$EXPECTED_EGRESS_IPV4" || { echo "Gateway: invalid pinned exit" >&2; return 1; }
-        # Start closed on every reload. Only the probe process may use 7452.
-        # Both marks require privileges dropped by the desktop container.
-        verification="add set inet goldcage verified { type ipv4_addr; flags timeout; }
-flush set inet goldcage verified
-add rule inet goldcage output meta mark 7452 ip daddr $ip tcp dport $port accept"
-        target="@verified"
     fi
+    country_list "${BLOCKED_EGRESS_COUNTRIES:-}" || { echo "Gateway: invalid blocked countries" >&2; return 1; }
+    country_list "${ALLOWED_EGRESS_COUNTRIES:-}" || { echo "Gateway: invalid allowed countries" >&2; return 1; }
     if [[ ${ALLOW_HOSTRUN_SSH:-0} == 1 ]]; then
         gateway=$(resolve host.docker.internal)
         [[ $gateway =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.) ]] || {
@@ -106,20 +115,26 @@ add rule inet goldcage output meta mark 7452 ip daddr $ip tcp dport $port accept
     fi
     # Single transaction. No accept-all interval on reload; no blanket established
     # exception: old outbound connections must not escape when the TUN disappears.
+    # Always start closed (@verified empty). Only the probe process may use 7452.
+    # Both marks require privileges dropped by the desktop container.
     nft -f - <<EOF
 add table inet goldcage
+add set inet goldcage verified { type ipv4_addr; flags timeout; }
+flush set inet goldcage verified
 add chain inet goldcage output { type filter hook output priority filter; policy drop; }
 flush chain inet goldcage output
 add rule inet goldcage output ip daddr 127.0.0.11 counter drop
 add rule inet goldcage output oifname "lo" accept
 add rule inet goldcage output oifname "tun0" accept
 add rule inet goldcage output ct direction reply ct state established tcp sport 3000 accept
-$verification
-add rule inet goldcage output meta mark $mark ip daddr $target tcp dport $port accept
-add rule inet goldcage output meta mark $mark ip daddr $target meta l4proto udp accept
+add rule inet goldcage output meta mark 7452 ip daddr $ip tcp dport $port accept
+add rule inet goldcage output meta mark $mark ip daddr @verified tcp dport $port accept
+add rule inet goldcage output meta mark $mark ip daddr @verified meta l4proto udp accept
 $ssh_rule
 add rule inet goldcage output counter drop
 EOF
+    printf '{"verified":false,"state":"blocked: awaiting initial egress verification"}\n' > /run/goldcage-egress.json.tmp
+    mv -f /run/goldcage-egress.json.tmp /run/goldcage-egress.json
 }
 
 case "${1:-}" in
@@ -132,6 +147,7 @@ esac
 pid=
 monitor=
 stop() {
+    nft flush set inet goldcage verified 2>/dev/null || :
     if [[ -n $monitor ]]; then
         kill -TERM "$monitor" 2>/dev/null || :
         wait "$monitor" 2>/dev/null || :
@@ -155,10 +171,8 @@ while :; do
     fi
     sing-box run -c "$runtime" &
     pid=$!
-    if [[ -n ${EXPECTED_EGRESS_IPV4:-} ]]; then
-        python3 /usr/local/lib/egress.py &
-        monitor=$!
-    fi
+    python3 /usr/local/lib/egress.py &
+    monitor=$!
     wait -n || :
     stop
     echo "Gateway: restarting sing-box with outbound filtering still active" >&2

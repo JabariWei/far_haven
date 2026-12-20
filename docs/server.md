@@ -129,10 +129,19 @@ docker compose -p goldcage-work --env-file instances/work/.env -f compose.yaml b
 
 在代理地址不变的情况下，代理恢复后新连接自动经它发出，无需重启桌面；已失败的下载、会话或 API 调用可能需要应用重试。不要为了修复上游掉线手动重启 `net`。代理软件自身也要关闭直连分流和故障直连：网关只能限制流量到达哪个 SOCKS5 端点，无法约束该端点接下来选择的公网出口。镜像构建及 HostRun 在宿主机上执行的命令不经过桌面防火墙。
 
-### 固定出口保护（按实例启用）
+### 出口校验与断流保护（默认开启，`guard-v2`）
 
-在实例 `.env` 设置 `EXPECTED_EGRESS_IPV4` 为已核实的代理公网 IPv4。保存工作后用 Compose `up -d` 重新创建两项服务。留空时只使用基础的 SOCKS5 断流保护。切换节点后若地址不同，需要重新核实并更新该值；不会自动信任新地址。
+网关启动时默认保持 `@verified` 放行集合为空（fail-closed），在完成首次出口验证前阻断所有桌面外网流量。`egress.py` 每轮通过同一 SOCKS5 端口并发向 `myip.ipip.net`、`ipv4.icanhazip.com/cdn-cgi/trace` 和 `www.cloudflare.com/cdn-cgi/trace` 发起 HTTPS 探测，满足以下全部条件才写入 45 秒短期放行记录：
 
-启用后，普通代理流量在首次验证前被阻断。网关每轮通过同一 SOCKS5 端口向 `myip.ipip.net` 和 `www.cloudflare.com/cdn-cgi/trace` 发起 HTTPS 请求，二者都返回预期 IP 才放行。成功后 30 秒复查，失败即撤销放行、15 秒后重试。若监测进程停滞，内核放行记录最长保留 60 秒。网关日志中 `Gateway egress: verified` 表示验证通过，`blocked` 表示封锁；探测网站不可用也会断网。
+- 三个探测点全部成功且返回公网 IP（拒绝私网/保留地址）；
+- 所有 IPv4 出口一致（拦截规则分流与直连混用）；
+- 两个 Cloudflare 探测点返回的国家代码一致；
+- 三个探测点的国家代码均不在 `BLOCKED_EGRESS_COUNTRIES` 中（默认 `CN`，留空仍默认禁止 `CN`）；
+- 若设置了 `ALLOWED_EGRESS_COUNTRIES`（逗号分隔 ISO 两位码），则出口国家必须在其内；
+- 若设置了 `EXPECTED_EGRESS_IPV4`，则观测到的 IPv4 出口必须与其完全一致。
 
-这是抽样检查：两次检测之间、其他域名、按 IP 和按域名分流的差异以及 UDP 不一定能被发现。仍须使用全局代理并关闭上游故障直连。不要用临时探测成功代替上游配置。桌面终端可用 `box-check` 复核实际流量的多个出口。
+验证通过后每 15 秒复查，任一条件失败立即清空放行集合并每 5 秒重试。网关日志中 `Gateway egress: verified` 表示放行，`blocked` 表示已断网，当前状态写入 `/run/goldcage-egress.json`。探测网站不可用也会断网。
+
+**宿主机代理要求**：若宿主机代理软件（如 Clash Verge / Mihomo / Veee）处于规则分流模式，常见 IP 查询站会被分流直连中国 IP，网关会立即判定分流/中国出口并自动断网。请将上游代理切到全局模式；若希望宿主机日常继续保持规则分流，请在 Clash Verge / Mihomo 中为远栖单独开一个绑定全局代理组的监听端口（listeners），并把实例的 `sing-box.json` 指向该端口。
+
+这是周期性抽样检查，仍须关闭上游故障直连。桌面终端可用 `box-check` 复核实际流量的多个出口。

@@ -12,6 +12,7 @@ name: goldcage
 
 services:
   # 透明代理网关：通过 TUN 将桌面外网连接转发到上游 SOCKS5 代理。
+  # 默认启用出口校验（fail-closed）：检测到直连、分流、被禁地区（默认 CN）或探测失败时自动断网。
   # 端口和不进入 TUN 的网段（route_exclude_address）在 proxy/sing-box.json 中配置。
   # desktop 容器本身仍无 NET_ADMIN / SYS_ADMIN / SYS_TIME 权限。
   net:
@@ -20,6 +21,8 @@ services:
     environment:
       ALLOW_HOSTRUN_SSH: ${ALLOW_HOSTRUN_SSH:-0}
       EXPECTED_EGRESS_IPV4: ${EXPECTED_EGRESS_IPV4:-}
+      BLOCKED_EGRESS_COUNTRIES: ${BLOCKED_EGRESS_COUNTRIES:-CN}
+      ALLOWED_EGRESS_COUNTRIES: ${ALLOWED_EGRESS_COUNTRIES:-}
     healthcheck:
       test: ["CMD", "/usr/local/bin/gateway", "health"]
       interval: 5s

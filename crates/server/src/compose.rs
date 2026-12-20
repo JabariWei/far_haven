@@ -40,6 +40,8 @@ pub(crate) fn docker() -> Command {
         "GOLDCAGE_AGENT_BIN",
         "ALLOW_HOSTRUN_SSH",
         "EXPECTED_EGRESS_IPV4",
+        "BLOCKED_EGRESS_COUNTRIES",
+        "ALLOWED_EGRESS_COUNTRIES",
         "COMPOSE_FILE",
         "COMPOSE_PROJECT_NAME",
         "COMPOSE_ENV_FILES",
@@ -182,7 +184,7 @@ pub async fn status(item: &Instance, lines: &str) -> &'static str {
                     .unwrap_or("")
                     .split(',')
                     .any(|s| s.trim() == addr);
-                guarded = parts.next() == Some("guard-v1")
+                guarded = parts.next() == Some("guard-v2")
                     && parts.next().is_some_and(|s| s.contains("(healthy)"));
             }
             Some("desktop") => desktop = true,
@@ -201,6 +203,8 @@ fn validate_plan(item: &Instance, config: &Value) -> Result<PlanInfo> {
     let desktop = &config["services"]["desktop"];
     if net["network_mode"] == "host"
         || !net["entrypoint"].is_null()
+        || net["environment"]["SSL_CERT_FILE"].is_string()
+        || net["environment"]["SSL_CERT_DIR"].is_string()
         || net["healthcheck"]["test"]
             != serde_json::json!(["CMD", "/usr/local/bin/gateway", "health"])
         || net["healthcheck"]["disable"] == true

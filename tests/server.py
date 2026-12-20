@@ -133,7 +133,7 @@ def docker(argv):
         if "up" in argv:
             desktop_port = int(Path("desktop_port").read_text(encoding="utf-8"))
             Path("running").write_text(
-                f"goldcage-work\tnet\t127.0.0.1:{desktop_port}->3000/tcp\tguard-v1\tUp 5 seconds (healthy)\n"
+                f"goldcage-work\tnet\t127.0.0.1:{desktop_port}->3000/tcp\tguard-v2\tUp 5 seconds (healthy)\n"
                 f"goldcage-work\tdesktop\t\t\tUp 5 seconds\n",
                 encoding="utf-8",
             )

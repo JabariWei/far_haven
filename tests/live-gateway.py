@@ -27,7 +27,7 @@ def run(project):
 
     net, desk = container("net"), container("desktop")
     gateway, desktop = net["Id"], desk["Id"]
-    check(net["Config"]["Labels"].get("io.goldcage.egress") == "guard-v1"
+    check(net["Config"]["Labels"].get("io.goldcage.egress") == "guard-v2"
           and net["HostConfig"]["NetworkMode"] != "host"
           and desk["HostConfig"]["NetworkMode"] == "container:" + gateway,
           "expected guarded shared namespace")
