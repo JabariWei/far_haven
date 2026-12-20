@@ -1,0 +1,15 @@
+target/
+web/node_modules/
+web/dist/
+instances/
+.env
+.env.local
+.goldcage-token
+proxy/sing-box.json
+compose.override.*
+.git/
+.DS_Store
+.openchamber/
+*.tar.gz
+*.log
+__pycache__/

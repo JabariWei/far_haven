@@ -1,0 +1,9 @@
+/* src/assets/styles/index.scss */
+@use './core/reset.scss';
+@use './core/app.scss';
+@use './core/el-ui.scss';
+@use './core/el-dark.scss';
+@use './core/dark.scss';
+@use './core/router-transition.scss';
+@use './core/theme-change.scss';
+@use './core/theme-animation.scss';

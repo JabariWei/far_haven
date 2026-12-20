@@ -1,0 +1,21 @@
+#!/bin/bash
+# On a fresh profile an empty stdin leaves GNOME without a default keyring.
+# Keep an independent unlock key in this instance's private persistent volume.
+set -euo pipefail
+umask 077
+key="$HOME/.local/state/desktop-keyring.key"
+if [[ ! -e $key && ! -L $key ]]; then
+  if compgen -G "$HOME/.local/share/keyrings/*.keyring" >/dev/null; then
+    # Keep existing keyrings and their original unlock behaviour.
+    exec gnome-keyring-daemon --replace --unlock --components=secrets,pkcs11 </dev/null
+  fi
+  mkdir -p "${key%/*}"
+  tmp=$(mktemp "${key}.XXXXXX")
+  trap 'rm -f "$tmp"' EXIT
+  head -c 32 /dev/urandom | base64 > "$tmp"
+  ln "$tmp" "$key"
+  rm -f "$tmp"
+  trap - EXIT
+fi
+[[ -f $key && ! -L $key && -O $key && -s $key ]] || exit 1
+exec gnome-keyring-daemon --replace --unlock --components=secrets,pkcs11 < "$key"

@@ -1,0 +1,5 @@
+# 启动脚本按需追加 -f compose.dmi.yaml。10-identity 从 /config/.identity 读取数据。
+services:
+  desktop:
+    tmpfs:
+      - /sys/devices/virtual/dmi/id:size=1m,mode=0755

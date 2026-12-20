@@ -1,0 +1,15 @@
+## FarHaven（远栖）容器与 macOS 宿主机
+
+这里是 Linux 容器。`hostrun` 通过 SSH 别名 `{{HOST_ALIAS}}` 以用户 `{{HOST_USER}}` 在宿主机 `{{HOST_IP}}`（{{HOST_SPEC}}）上执行命令。宿主机操作会直接影响用户的电脑，只在用户授权范围内使用。安装工具、修改系统设置或扩大访问权限前，先确认目标机器和操作范围。
+
+共享目录：
+
+{{PATH_MAP}}
+
+- 用 `hostrun --path .` 检查当前目录。共享文件的修改两端可见。容器自己的 `/tmp` 和未映射目录不会自动同步。
+- 需要宿主机资源时，在共享项目中运行 `hostrun npm run build`。多条命令用 `hostrun 'npm ci && npm test'`。与项目无关的命令可用 `hostrun -H uname -m`，在宿主机主目录执行。
+- 宿主机有 tmux 时，用 `hostrun -d build npm run build` 启动后台任务，`hostrun --wait build -T 300` 等待。断线或超时先用 `hostrun --ls` 确认状态，避免重复启动。
+- PATH 只为 hostrun 任务加载。宿主机工具找不到时可在容器重跑 `box-hostrun-setup` 刷新。
+{{KEYCHAIN_NOTE}}
+
+详细用法见 `hostrun --help` 和 `claude-vm-hostrun` skill。

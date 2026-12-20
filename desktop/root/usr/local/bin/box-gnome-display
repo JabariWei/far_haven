@@ -1,0 +1,10 @@
+#!/bin/bash
+# Mutter 恢复了外层 DISPLAY，但仍会传入内层 Xwayland 的 cookie。
+# 只有显示桥使用 Selkies 的授权文件和无边框样式，桌面应用沿用 GNOME 设置。
+set -eu
+export XAUTHORITY="${XDG_RUNTIME_DIR:?}/Xauthority" GDK_BACKEND=x11
+export XDG_CONFIG_HOME=/usr/local/share/gnome/display
+unset WAYLAND_DISPLAY
+# 由 Mutter 按虚拟屏幕的刷新率驱动 PipeWire；外层 Xvfb 无需再等一次垂直同步。
+export PIPEWIRE_PROPS="node.driver=false" GDK_DEBUG=no-vsync
+exec /usr/libexec/farhaven/mutter-devkit "$@"

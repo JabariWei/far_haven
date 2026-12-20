@@ -1,0 +1,12 @@
+/* src/assets/styles/core/theme-change.scss */
+// 主题切换过渡优化，抑制切换瞬间的全站 transition
+.theme-change {
+  * {
+    transition: 0s !important;
+  }
+
+  .el-switch__core,
+  .el-switch__action {
+    transition: all 0.3s !important;
+  }
+}

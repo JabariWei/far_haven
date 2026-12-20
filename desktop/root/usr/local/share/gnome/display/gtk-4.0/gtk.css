@@ -1,0 +1,8 @@
+/* No resize grip or shadow around the outer, always-fullscreen display. */
+window, window.csd, window.solid-csd, decoration {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0;
+  padding: 0;
+}

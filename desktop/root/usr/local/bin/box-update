@@ -1,0 +1,46 @@
+#!/bin/bash
+# 一键升级 Claude 全家桶：Claude Desktop、Claude Code CLI、Chrome 及 Claude 浏览器插件策略、Claude Duet
+# 只在用户主动触发时运行：桌面上的 "Update Claude" 图标、宿主机的 update 脚本，或在终端运行 box-update（--quiet 不输出过程）。
+set -uo pipefail
+if [ "$(id -u)" != 0 ]; then exec sudo -E "$0" "$@"; fi
+
+log() { echo "[update] $*"; }
+fail() { log "$2" >&2; exit "$1"; }
+case "${1:-}" in
+  --quiet) exec >/dev/null ;;
+  "") ;;
+  *) fail 2 "用法：box-update [--quiet]" ;;
+esac
+
+# 1) Claude Desktop 使用经校验的官方发行包，Chrome 使用官方 RPM 仓库。
+before_desktop="$(cat /usr/lib/claude-desktop/.version 2>/dev/null || echo '未安装')"
+log "正在检查 Claude Desktop 与浏览器更新..."
+dnf -y --refresh --repo=fedora --repo=updates --repo=google-chrome upgrade google-chrome-stable ||
+  fail 1 "Chrome 升级失败，请检查代理和 DNF 软件源"
+/usr/local/bin/box-claude-desktop || fail 1 "Claude Desktop 升级失败，请检查代理或软件包签名"
+after_desktop="$(cat /usr/lib/claude-desktop/.version)" || fail 1 "Claude Desktop 版本读取失败"
+
+# 2) CLI 失败时也要为已升级的系统包刷新策略和启动器。
+status=0
+/usr/local/bin/box-cli update || status=$?
+
+# 3) 确保 Chrome / Chromium 托管策略已启用 Claude 官方插件自动安装与自动更新
+EXT_ID="$(/usr/local/bin/box-browser-policy)" || fail 20 "浏览器策略安装失败"
+ext_ver="$(jq -r '.version' /config/.config/google-chrome/Default/Extensions/"$EXT_ID"/*/manifest.json 2>/dev/null | sort -V | tail -n1 || true)"
+
+# 4) 重新生成启动器并刷新 XFCE 信任校验值（含 Claude Duet 入口）
+/usr/local/bin/box-launchers || fail 21 "启动器生成失败"
+
+echo
+if [ "$before_desktop" != "$after_desktop" ]; then
+  log "Claude Desktop 已更新：$before_desktop → $after_desktop（重新打开 Claude 生效）"
+else
+  log "Claude Desktop 已是最新：$after_desktop"
+fi
+if [ -n "$ext_ver" ]; then
+  log "Claude Chrome 插件（$EXT_ID）：当前 $ext_ver（已启用托管策略自动更新，重启 Chrome 生效）"
+else
+  log "Claude Chrome 插件（$EXT_ID）：已通过托管策略预装，打开 Chrome 后将自动拉取最新版"
+fi
+log "Claude Duet：已提供桌面 Web App 入口（https://claude.ai/duet，云端自动保持最新）"
+exit "$status"

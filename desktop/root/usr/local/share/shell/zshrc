@@ -1,0 +1,12 @@
+# FarHaven defaults. This file is copied only for a new Zsh profile.
+typeset -U path
+# A shell started via docker exec may inherit Selkies' internal Python environment.
+[[ ${VIRTUAL_ENV:-} == /lsiopy ]] && unset VIRTUAL_ENV
+path=("$HOME/.local/bin" "$HOME/.cargo/bin" ${path:#/lsiopy/bin})
+export ZSH=/opt/oh-my-zsh
+ZSH_CUSTOM="$HOME/.oh-my-zsh/custom"
+ZSH_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/oh-my-zsh"
+ZSH_THEME="robbyrussell"
+plugins=(git)
+zstyle ':omz:update' mode disabled
+source "$ZSH/oh-my-zsh.sh"

@@ -1,0 +1,26 @@
+#!/bin/bash
+# Selkies 持有外层 X 屏幕。Openbox 只负责把 Mutter 的虚拟显示器铺满这个屏幕；
+# GNOME 内的窗口、输入、剪贴板和工作区由 Mutter 负责。
+set -eu
+openbox --sm-disable --config-file /usr/local/share/gnome/display.xml &
+wm=$!
+# Selkies 在有 PipeWire 的镜像上负责启动它和 WirePlumber。
+children=("$wm")
+trap 'kill "${children[@]}" 2>/dev/null || true' EXIT
+box-keyring >/dev/null
+read -r width height < <(xdotool getdisplaygeometry)
+for _ in {1..100}; do
+  if [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id'; then
+    if [[ ${1:-1} == 2 ]]; then
+      (gdbus wait --session --timeout 30 org.gnome.Mutter.DisplayConfig &&
+        exec /usr/bin/python3 /usr/local/lib/gnome-scale.py) &
+      children+=("$!")
+    fi
+    gnome-shell --wayland --devkit --wayland-display=wayland-gnome \
+      --devkit-args="--monitor-size=${width}x${height}"
+    exit $?
+  fi
+  sleep 0.1
+done
+echo 'GNOME: display or PipeWire did not start' >&2
+exit 1

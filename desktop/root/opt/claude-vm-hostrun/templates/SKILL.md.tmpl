@@ -1,0 +1,47 @@
+---
+name: claude-vm-hostrun
+description: 从 FarHaven（远栖）容器使用 hostrun 在 macOS 宿主机运行命令、管理后台任务、换算共享路径、同步转发命令与 skill，或排查 SSH、PATH、钥匙串和权限问题。
+---
+
+# 在宿主机执行命令
+
+当前环境是 Linux 容器。`hostrun` 使用 SSH 别名 `{{HOST_ALIAS}}` 登录 `{{HOST_USER}}@{{HOST_IP}}`，宿主机主目录为 `{{HOST_HOME}}`。在宿主机运行命令、安装工具、改动文件前，确认符合用户指定的目标和范围。
+
+## 路径与执行
+
+{{PATH_MAP}}
+
+- `hostrun --path .` 只做路径换算。嵌套映射优先匹配最具体的目录。共享文件会被直接改动。容器本地的路径（如 `/tmp`）不会传给宿主机。
+- 默认换算当前工作目录。`-C` 可指定共享目录或对应的宿主机目录；`-H` 使用宿主机主目录。退出码 97 表示宿主机无法进入目录。
+- 一个参数按 zsh 命令解释，例如 `hostrun 'npm ci && npm test'`；多个参数分别引用，如 `hostrun python3 '带 空格.py'`。普通 `hostrun` 不会改写命令内的路径，请用相对路径或先用 `--path` 换算。
+- `hostrun -H 'bash -s' < script.sh` 可以从容器传入脚本。循环里用 `-n` 避免消费标准输入。需要终端时用 `-t` 直接执行，不能与 `-d` 合用。
+
+## 任务与日志
+
+宿主机装有 tmux 时，普通前台和后台任务使用独立的 `tmux -L vmjobs` 服务。没有 tmux 时仅能直接前台执行。直接执行和 `-t` 都不能接回。
+
+```sh
+hostrun -d build npm run build
+hostrun --ls
+hostrun --log build -n 50
+hostrun --wait build -T 300
+hostrun --attach build -T 60
+```
+
+- 后台任务没有标准输入，日志在宿主机 `~/.cache/vmjobs/任务名.log`；`--log -f` 持续跟踪。任务名使用字母、数字、`_`、`-`。复用已结束的任务名会替换旧日志。
+- `--wait` 显示日志末尾，`--attach` 从头回放。两者返回任务退出码；等待超时返回 124，任务继续。断线后先用 `--ls` 找到任务（前台默认以 `fg-` 开头），避免重复启动。
+- 前台按 Ctrl-C 会尝试终止当前任务。`hostrun --kill build` 终止指定任务，`--clean` 删除已结束任务的记录。退出码 143 也可能表示服务中断。
+
+## 转发命令与 skill
+
+- `hostrun --shim 命令名` 在容器 `~/.local/bin` 建立转发脚本。不在共享目录时默认使用宿主机主目录；参数中的共享绝对路径和 `--选项=路径` 会尝试换算。用 `command -v 命令名` 检查优先级，`hostrun --shims` 列出，`--unshim 命令名` 移除。
+- `hostrun --link-skill 名字` 查找共享的 `~/.agents/skills`、`~/.claude/skills` 或 `/skills`，也可以给出包含 `SKILL.md` 的共享目录路径。在容器 `~/.claude/skills` 建立链接；修改链接下的文件会修改宿主机原件。用 `--unlink-skill 名字` 移除链接。
+- 增删会更新宿主机 `~/.config/claude-vm-hostrun/manifest`。`--manifest` 查看清单，`--sync` 按清单创建本地链接与转发脚本；不会扫描导入整个 skill 库，也不会删除其他容器已有的链接。
+
+## 配置和排错
+
+- `box-hostrun-setup` 重新读取当前挂载，并把宿主机登录 PATH 存为 `~/.config/claude-vm-hostrun/path`。仅 hostrun 任务和命令检查使用该数据，不保存其他导出变量。普通 SSH 的环境可能不同。
+{{KEYCHAIN_NOTE}}
+- 钥匙串模式通过桌面会话中的 LaunchAgent 启动 tmux，需要宿主机已登录桌面。`-t` 不经过该服务。关闭用 `box-hostrun-setup --keychain off`。切换前先确认没有任务运行。
+- SSH 失败时检查远程登录、地址和密钥授权。权限受限时核对挂载、所有者与组，先征得用户同意再用 `hostrun --fixperms 具体子路径` 递归增加组写权限；不能指定整个共享根或通过链接越界。
+- 共享文件不可见时先核对挂载。需要时手动运行 `hostrun --refresh 路径` 或 `hostrun --heal`；它们会在宿主机共享目录内创建再删除临时目录。

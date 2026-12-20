@@ -1,0 +1,9 @@
+/* FarHaven 登录页绘本插画备用底色（基础设施色板文件，与 palette.ts 的 FALLBACK_BG 同值）。
+   仅作用于 .server-art 根节点：原画解码前或 Canvas / 原画不可用时显示的夜空与晴空底色。 */
+.server-art.is-night {
+  background-color: #081231;
+}
+
+.server-art.is-day {
+  background-color: #79b9ea;
+}

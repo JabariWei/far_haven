@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE wallpapers SYSTEM "gnome-wp-list.dtd">
+<wallpapers>
+  <wallpaper deleted="false">
+    <name>FarHaven（远栖）· 午夜云海</name>
+    <filename>/usr/local/share/notice/farhaven-cloudsea.png</filename>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>#294172</pcolor>
+    <scolor>#294172</scolor>
+  </wallpaper>
+</wallpapers>

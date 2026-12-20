@@ -1,0 +1,17 @@
+[Unit]
+Description=FarHaven（远栖） Web manager
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+User=goldcage
+WorkingDirectory=/opt/goldcage
+EnvironmentFile=/etc/goldcage.env
+ExecStart=/opt/goldcage/target/release/goldcage-server
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

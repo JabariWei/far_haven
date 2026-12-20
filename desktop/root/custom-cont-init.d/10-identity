@@ -1,0 +1,100 @@
+#!/usr/bin/with-contenv bash
+# 每台安装各自的身份：首次启动时随机生成，存在数据卷里，之后每次启动都沿用，永不重新随机。
+# 目标是"每台都不一样、但每个值都像一台真实的商用电脑"，而不是所有安装共用一套固定值。
+# .identity 是固定字段的数据文件，不能作为 shell 脚本执行。
+. /usr/local/lib/identity.sh || exit 1
+umask 077
+
+# 1) machine-id：随机 128 位，持久化
+MID_FILE=/config/.machine-id
+ID_FILE=/config/.identity
+for f in "$MID_FILE" "$ID_FILE"; do
+  if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then
+    echo "[init] 需要普通数据文件：$f" >&2
+    exit 1
+  fi
+done
+if [ ! -s "$MID_FILE" ]; then
+  tmp=$(mktemp "$MID_FILE.XXXXXX") || exit 1
+  od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$tmp"
+  printf '\n' >> "$tmp"
+  grep -Eq '^[0-9a-f]{32}$' "$tmp" && mv "$tmp" "$MID_FILE" || exit 1
+fi
+[[ $(cat "$MID_FILE") =~ ^[0-9a-fA-F]{32}$ ]] || { echo "[init] machine-id 格式错误" >&2; exit 1; }
+cp "$MID_FILE" /etc/machine-id
+mkdir -p /var/lib/dbus
+cp "$MID_FILE" /var/lib/dbus/machine-id
+chmod 444 /etc/machine-id /var/lib/dbus/machine-id
+
+# 2) 硬件身份（DMI）：从常见商用机型里随机选一款，按该厂商真实的序列号格式生成
+#    序列号格式已按各厂商样本核对（样本集 yTvYOABzgw6gSu7g1YhaQb90）
+rand() { od -An -N2 -tu2 /dev/urandom | tr -d ' '; }                 # 0–65535
+pick() { local s="$1" n="$2" out="" i; for ((i = 0; i < n; i++)); do out+="${s:$(( $(rand) % ${#s} )):1}"; done; printf '%s' "$out"; }
+DIG=0123456789; ALNUM=0123456789ABCDEFGHJKLMNPQRSTUVWXYZ; DELL=0123456789BCDFGHJKLMNPQRSTVWXYZ
+
+if [ ! -s "$ID_FILE" ]; then
+  # 厂商|产品名|系列|版本|主板|机箱类型|BIOS 厂商|BIOS 版本
+  profiles=(
+    "Dell Inc.|OptiPlex 7090|OptiPlex|1|0$(pick "$ALNUM" 5)|3|Dell Inc.|1.$(( $(rand) % 18 + 4 )).0"
+    "Dell Inc.|OptiPlex 7080|OptiPlex|1|0$(pick "$ALNUM" 5)|3|Dell Inc.|1.$(( $(rand) % 20 + 6 )).0"
+    "Dell Inc.|OptiPlex 5090|OptiPlex|1|0$(pick "$ALNUM" 5)|3|Dell Inc.|1.$(( $(rand) % 16 + 3 )).0"
+    "Dell Inc.|Precision 3660|Precision|1|0$(pick "$ALNUM" 5)|3|Dell Inc.|2.$(( $(rand) % 12 + 2 )).0"
+    "LENOVO|11MY0$(pick "$DIG" 2)$(pick "$ALNUM" 3)|ThinkCentre M70q Gen 3|ThinkCentre M70q Gen 3|3139|35|LENOVO|M4FKT$(pick "$DIG" 2)A"
+    "LENOVO|11JN00$(pick "$DIG" 1)$(pick "$ALNUM" 3)|ThinkCentre M70q Gen 2|ThinkCentre M70q Gen 2|3130|35|LENOVO|M3AKT$(pick "$DIG" 2)A"
+    "LENOVO|11MU00$(pick "$DIG" 1)$(pick "$ALNUM" 3)|ThinkCentre M90q Gen 3|ThinkCentre M90q Gen 3|3139|35|LENOVO|M4CKT$(pick "$DIG" 2)A"
+    "HP|HP EliteDesk 800 G6 Desktop Mini PC|103C_53307F HP EliteDesk|SBKPF|8710|35|HP|S21 Ver. 02.$(( $(rand) % 9 + 10 )).00"
+    "HP|HP ProDesk 600 G6 Small Form Factor PC|103C_53307F HP ProDesk|SBKPF|8714|4|HP|S01 Ver. 02.$(( $(rand) % 9 + 10 )).00"
+    "ASUSTeK COMPUTER INC.|MINIPC PN64|PN|Rev 1.xx|PN64|35|American Megatrends International, LLC.|0$(( $(rand) % 5 + 4 ))0$(( $(rand) % 9 + 1 ))"
+  )
+  IFS='|' read -r VENDOR PRODUCT FAMILY VERSION BOARD CHASSIS BIOS_VENDOR BIOS_VERSION \
+    <<<"${profiles[$(( $(rand) % ${#profiles[@]} ))]}"
+  case "$VENDOR" in
+    Dell*)   SERIAL="$(pick "$DELL" 7)";             BOARD_SERIAL="/${SERIAL}/CN$(pick "$DIG" 4)$(pick "$ALNUM" 4)$(pick "$DIG" 4)/" ;;
+    LENOVO)  SERIAL="$(pick "$ALNUM" 2)$(pick "$ALNUM" 6)"; BOARD_SERIAL="L1HF$(pick "$DIG" 2)$(pick "$ALNUM" 7)" ;;
+    HP)      SERIAL="MXL$(pick "$DIG" 3)$(pick "$ALNUM" 4)"; BOARD_SERIAL="PFKQK$(pick "$ALNUM" 3)$(pick "$DIG" 4)" ;;
+    *)       SERIAL="$(pick "$ALNUM" 12)";           BOARD_SERIAL="$(pick "$ALNUM" 15)" ;;
+  esac
+  BIOS_DATE="$(printf '%02d/%02d/%04d' $(( $(rand) % 12 + 1 )) $(( $(rand) % 28 + 1 )) $(( $(rand) % 4 + 2021 )))"
+  UUID="$(cat /proc/sys/kernel/random/uuid)"
+  save_identity "$ID_FILE" || exit 1
+  echo "[init] 已为这台安装生成独立的硬件身份（/config/.identity）"
+elif ! load_identity "$ID_FILE"; then
+  echo "[init] 身份文件不完整或格式错误，保留原文件，请检查 $ID_FILE" >&2
+  exit 1
+fi
+
+# 3) Docker 虚拟机有 DMI 时，用内存盘覆盖层写入这套身份（见 compose.dmi.yaml）。
+# 容器没有 SYS_ADMIN 能力，任何人（包括 sudo）都卸不掉这个覆盖层。
+DMI=/sys/devices/virtual/dmi/id
+if [ -w "$DMI" ]; then
+  write() { printf '%s\n' "$2" > "$DMI/$1"; }
+  write sys_vendor        "$VENDOR"
+  write product_name      "$PRODUCT"
+  write product_family    "$FAMILY"
+  write product_version   "$VERSION"
+  write product_sku       ""
+  write product_serial    "$SERIAL"
+  write product_uuid      "$UUID"
+  write board_vendor      "$VENDOR"
+  write board_name        "$BOARD"
+  write board_version     "A00"
+  write board_serial      "$BOARD_SERIAL"
+  write board_asset_tag   ""
+  write chassis_vendor    "$VENDOR"
+  write chassis_type      "$CHASSIS"
+  write chassis_version   ""
+  write chassis_serial    "$SERIAL"
+  write chassis_asset_tag ""
+  write bios_vendor       "$BIOS_VENDOR"
+  write bios_version      "$BIOS_VERSION"
+  write bios_date         "$BIOS_DATE"
+  strip() { printf '%s' "${1// /}"; }
+  write modalias "dmi:bvn$(strip "$BIOS_VENDOR"):bvr$(strip "$BIOS_VERSION"):bd${BIOS_DATE}:svn$(strip "$VENDOR"):pn$(strip "$PRODUCT"):pvr$(strip "$VERSION"):rvn$(strip "$VENDOR"):rn$(strip "$BOARD"):rvrA00:cvn$(strip "$VENDOR"):ct${CHASSIS}:cvr:"
+  chmod 444 "$DMI"/*
+  chmod 400 "$DMI"/product_serial "$DMI"/product_uuid "$DMI"/board_serial "$DMI"/chassis_serial
+  echo "[init] 已写入硬件身份：$VENDOR / $PRODUCT"
+elif [ ! -e "$DMI" ]; then
+  echo "[init] Docker 虚拟机里没有 DMI 硬件信息，无需覆盖"
+else
+  echo "[init] 警告：DMI 目录存在但未被覆盖，请用启动脚本启动（它会自动启用 compose.dmi.yaml）" >&2
+fi

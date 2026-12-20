@@ -1,0 +1,68 @@
+#!/bin/bash
+# Fedora 暂无官方 RPM。仅提取 Anthropic 签名仓库中的应用文件，不运行 Debian 安装脚本。
+set -euo pipefail
+base=https://downloads.claude.ai/claude-desktop
+repo=$base/apt/stable
+fingerprint=31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
+case "$(uname -m)" in
+  aarch64) arch=arm64 ;;
+  x86_64) arch=amd64 ;;
+  *) echo "Claude Desktop 不支持此架构" >&2; exit 1 ;;
+esac
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+export GNUPGHOME="$work"
+fetch() { curl -fsSL --retry 3 --connect-timeout 20 --max-time 600 -o "$2" "$1"; }
+verify() {
+  [[ $1 =~ ^[0-9a-f]{64}$ ]] && printf '%s  %s\n' "$1" "$2" | sha256sum -c --status - ||
+    { echo "Claude Desktop: $2 校验失败" >&2; exit 1; }
+}
+
+fetch "$base/key.asc" key.asc
+test "$(gpg --batch --show-keys --with-colons key.asc | awk -F: '$1=="fpr" {print $10}')" = "$fingerprint"
+gpg --batch --dearmor -o archive.gpg key.asc
+fetch "$repo/dists/stable/Release" Release
+fetch "$repo/dists/stable/Release.gpg" Release.gpg
+gpgv --keyring "$work/archive.gpg" Release.gpg Release
+expires=$(sed -n 's/^Valid-Until: //p' Release)
+[[ -n $expires ]] && test "$(date -d "$expires" +%s)" -gt "$(date +%s)" ||
+  { echo 'Claude Desktop: 仓库元数据已过期' >&2; exit 1; }
+index="main/binary-$arch/Packages"
+digest=$(awk -v path="$index" '$3==path && length($1)==64 {print $1}' Release)
+fetch "$repo/dists/stable/main/binary-$arch/by-hash/SHA256/$digest" Packages
+verify "$digest" Packages
+awk -v arch="$arch" -v RS='' -F '\n' '{
+  delete f
+  for (i=1;i<=NF;i++) {split($i,a,": "); f[a[1]]=a[2]}
+  if (f["Package"]=="claude-desktop" && f["Architecture"]==arch)
+    print f["Version"], f["Filename"], f["SHA256"]
+}' Packages | sort -V | tail -1 > latest
+read -r version file digest < latest
+[[ $version =~ ^[0-9]+(\.[0-9]+)+$ && $file == "pool/main/c/claude-desktop/claude-desktop_${version}_${arch}.deb" ]]
+app=/usr/lib/claude-desktop
+if [[ -s $app/.version && -x $app/claude-desktop ]]; then
+  current=$(<"$app/.version")
+  if [[ $(printf '%s\n' "$version" "$current" | sort -V | tail -1) == "$current" ]]; then exit 0; fi
+fi
+fetch "$repo/$file" claude.deb
+verify "$digest" claude.deb
+mkdir extracted
+bsdtar -xOf claude.deb 'data.tar.*' | bsdtar -xf - -C extracted
+test -x "extracted$app/claude-desktop"
+test -f extracted/usr/share/applications/com.anthropic.Claude.desktop
+printf '%s\n' "$version" > "extracted$app/.version"
+cp -a extracted/usr/share/. /usr/share/
+if [[ -d $app ]]; then mv "$app" previous; fi
+if ! mv "extracted$app" "$app"; then
+  if [[ -d previous ]]; then mv previous "$app"; fi
+  exit 1
+fi
+ln -sfn "$app/claude-desktop" /usr/bin/claude-desktop
+if [[ -x $app/resources/bin/ccd ]]; then ln -sfn "$app/resources/bin/ccd" /usr/bin/ccd; fi
+if [[ -f $app/resources/linux-mime/com.anthropic.Claude.xml ]]; then
+  install -Dm644 "$app/resources/linux-mime/com.anthropic.Claude.xml" /usr/share/mime/packages/com.anthropic.Claude.xml
+  update-mime-database /usr/share/mime
+fi
+update-desktop-database /usr/share/applications

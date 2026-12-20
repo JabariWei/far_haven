@@ -1,0 +1,14 @@
+#!/bin/bash
+# 构建、初始化和更新共用这一份策略。成功时返回 Claude 插件 ID，供更新摘要使用。
+set -euo pipefail
+policy=/usr/local/share/browser/managed_policies.json
+ext_id="$(jq -er '.ExtensionInstallForcelist[0] | split(";")[0] | select(test("^[a-p]{32}$"))' "$policy")"
+for dir in /etc/opt/chrome/policies/managed /etc/chromium/policies/managed; do
+  mkdir -p "$dir"
+  dest="$dir/managed_policies.json"
+  if [ -d "$dest" ]; then echo "策略目标是目录：$dest" >&2; exit 1; fi
+  if ! cmp -s "$policy" "$dest"; then
+    install -m 644 "$policy" "$dest"
+  fi
+done
+printf '%s\n' "$ext_id"

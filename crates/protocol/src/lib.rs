@@ -1,0 +1,40 @@
+pub mod chat;
+pub mod path;
+pub mod project;
+pub mod terminal;
+
+pub const MAX_LINE: usize = 64 * 1024;
+pub const MAX_PROJECT_BODY: usize = 4 * 1024 * 1024;
+pub const MAX_PROJECT_OUTPUT: usize = 4 * 1024 * 1024;
+pub const MAX_PREVIEW_OUTPUT: usize = 2 * 1024 * 1024;
+pub const MAX_TEXT_BYTES: usize = 512 * 1024;
+pub const MAX_HTTP_PREVIEW_BYTES: usize = 512 * 1024;
+pub const CHAT_MAX_BYTES: usize = 16384;
+pub const MAX_TITLE_CHARS: usize = 60;
+pub const MAX_SESSIONS: usize = 24;
+pub const MAX_HISTORY_TOOLS: usize = 32;
+pub const MAX_TOOL_INPUT_BYTES: usize = 12 * 1024;
+pub const MAX_TOOL_OUTPUT_BYTES: usize = 8 * 1024;
+pub const MAX_TOOL_EVENT_BYTES: usize = 16384;
+pub const MAX_AGENT_EVENT_BYTES: usize = 60 * 1024;
+pub const SESSION_ID_LEN: usize = 32;
+pub const TOOL_NAMES: [&str; 6] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
+pub const ALLOWED_PREVIEW_PORTS: [u16; 11] = [
+    3001, 4000, 4173, 5000, 5173, 5174, 8000, 8001, 8080, 8081, 8888,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentAction {
+    Forward,
+    ForwardClose,
+}
+
+pub(crate) fn exact_keys(value: &serde_json::Value, keys: &[&str]) -> bool {
+    value
+        .as_object()
+        .is_some_and(|obj| obj.len() == keys.len() && keys.iter().all(|k| obj.contains_key(*k)))
+}
+
+pub(crate) fn valid_tool_name(name: &str) -> bool {
+    TOOL_NAMES.contains(&name)
+}

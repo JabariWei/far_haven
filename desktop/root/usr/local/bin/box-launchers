@@ -1,0 +1,166 @@
+#!/bin/bash
+# 生成用户级启动器：保留 Chrome / Claude 的进程沙箱，并放一个"Claude Code"终端入口。
+# 写在 /config/.local/share/applications，优先级高于系统文件，软件升级不会覆盖。
+set -eo pipefail
+H=/config
+APPS="$H/.local/share/applications"
+SYSTEM=/usr/share/applications
+mode="${1:-install}"
+case "$mode" in install|--trust) ;; *) echo "用法：box-launchers [--trust]" >&2; exit 2 ;; esac
+# 全流量已由 sing-box TUN 透明代理接管，不传明文 --proxy-server；仅保留沙箱、美区语言、HiDPI 与防 WebRTC 泄漏参数
+SCALE="${GDK_SCALE:-$(cat /run/s6/container_environment/GDK_SCALE 2>/dev/null || echo 2)}"
+if [ "$(id -u)" = 0 ]; then
+  exec sudo -u abc env HOME="$H" GDK_SCALE="$SCALE" /usr/local/bin/box-launchers "$@"
+fi
+[[ "$SCALE" =~ ^[1-9][0-9]*$ ]] || SCALE=2
+SCALE_FLAG=""; [ "$SCALE" != "1" ] && SCALE_FLAG=" --force-device-scale-factor=${SCALE}"
+EXTRA_FLAGS="--lang=en-US --force-webrtc-ip-handling-policy=disable_non_proxied_udp${SCALE_FLAG}"
+# 沿用已有卷的 libsecret 存储方式。
+CLAUDE_FLAGS="${EXTRA_FLAGS} --password-store=gnome-libsecret"
+# Chrome/Chromium 额外加 --password-store=basic 避免刚开机时弹出 GNOME Keyring 解锁授权窗
+CHROME_FLAGS="${EXTRA_FLAGS} --password-store=basic --no-first-run --no-default-browser-check"
+# 无 GPU 时保留 SwiftShader 的 WebGL，普通网页交给软件合成器，避免模拟 GPU 合成整页。
+if [ ! -e /dev/dri/renderD128 ]; then
+  CHROME_FLAGS+=" --use-gl=angle --use-angle=swiftshader --disable-gpu-compositing"
+fi
+if [ "$mode" = install ]; then mkdir -p "$APPS" "$H/Desktop"; fi
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# 宿主机触发更新时没有会话总线。只读取所需变量，不执行进程环境中的文本。
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && pid="$(pgrep -n -u "$(id -u)" -x gnome-shell 2>/dev/null)" &&
+   [ -r "/proc/$pid/environ" ]; then
+  while IFS= read -r -d '' entry; do
+    case "$entry" in DBUS_SESSION_BUS_ADDRESS=*) export "$entry"; break ;; esac
+  done < "/proc/$pid/environ"
+fi
+
+# 只为与本次生成结果逐字相同的桌面文件设置信任；摘要来自模板而不是用户文件。
+trust() {
+  local dest=$1 sum
+  [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v gio >/dev/null || return 0
+  sum="$(sha256sum < "$work/launcher" | cut -d' ' -f1)"
+  if ! gio info -a metadata::xfce-exe-checksum "$dest" 2>/dev/null | grep -Fq "metadata::xfce-exe-checksum: $sum"; then
+    gio set -t string "$dest" metadata::xfce-exe-checksum "$sum" 2>/dev/null || true
+  fi
+}
+
+# 首行记录上次生成的正文摘要。用户修改、同名自建文件和符号链接都保留。
+managed() {
+  local header
+  [ -f "$1" ] && [ ! -L "$1" ] && IFS= read -r header < "$1" &&
+    [ "$header" = "# Managed launcher: $(tail -n +2 "$1" | sha256sum | cut -d' ' -f1)" ]
+}
+
+publish() {
+  local base=$1 dest
+  printf '# Managed launcher: %s\n' "$(sha256sum < "$work/body" | cut -d' ' -f1)" > "$work/launcher"
+  cat "$work/body" >> "$work/launcher"
+  for dest in "$APPS/$base" "$H/Desktop/$base"; do
+    if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -f "$dest" ]; }; then continue; fi
+    if [ "$dest" = "$APPS/$base" ]; then
+      [ "$mode" = install ] || continue
+    elif [ "${2:-}" = menu ]; then
+      if [ "$mode" = install ] && managed "$dest"; then rm -f "$dest"; fi
+      continue
+    fi
+    if ! cmp -s "$work/launcher" "$dest"; then
+      [ "$mode" = install ] || continue
+      # 旧版没有摘要，只接管正文完全相同的旧启动器。
+      if [ -e "$dest" ] && ! managed "$dest" && ! cmp -s "$work/body" "$dest"; then
+        echo "[launchers] 保留用户文件：$dest" >&2
+        continue
+      fi
+      install -m 755 "$work/launcher" "$dest"
+    fi
+    if [ "$dest" = "$H/Desktop/$base" ]; then trust "$dest"; fi
+  done
+}
+
+# 每个 Exec（包括 Desktop Action）分别按选项名补缺，保留原参数、引号和 %U 等字段。
+render() {
+  awk -v flags="$2" '
+    BEGIN { n = split(flags, want, " ") }
+    match($0, /^Exec=[[:space:]]*("[^"]+"|[^[:space:]]+)/) {
+      cmd = substr($0, 1, RLENGTH); args = substr($0, RLENGTH + 1)
+      gsub(/[[:space:]]+"?--no-sandbox"?([[:space:]]|$)/, " ", args)
+      for (i = 1; i <= n; i++) {
+        key = want[i]; sub(/=.*/, "", key)
+        if (args !~ ("[[:space:]]\"?" key "(=|\"?[[:space:]]|\"?$)")) cmd = cmd " " want[i]
+      }
+      $0 = cmd args
+    }
+    { print }
+  ' "$1" > "$work/body"
+}
+
+BROWSER_BIN=/usr/bin/chromium
+if command -v google-chrome-stable >/dev/null; then BROWSER_BIN=/usr/bin/google-chrome-stable; fi
+for base in claude.desktop Claude.desktop claude-desktop.desktop com.anthropic.Claude.desktop \
+            com.anthropic.claudefordesktop.desktop google-chrome.desktop com.google.Chrome.desktop chromium.desktop; do
+  f="$SYSTEM/$base"
+  if [ ! -f "$f" ] || { [ "$base" = chromium.desktop ] && [ "$BROWSER_BIN" != /usr/bin/chromium ]; }; then
+    if [ "$mode" = install ]; then
+      for dest in "$APPS/$base" "$H/Desktop/$base"; do
+        if managed "$dest"; then rm -f "$dest"; fi
+      done
+    fi
+    continue
+  fi
+  case "$base" in
+    *[Cc]laude*) render "$f" "$CLAUDE_FLAGS" ;;
+    *) render "$f" "$CHROME_FLAGS" ;;
+  esac
+  if [ "$base" = com.google.Chrome.desktop ] && [ -f "$SYSTEM/google-chrome.desktop" ]; then
+    publish "$base" menu
+  else
+    publish "$base"
+  fi
+done
+
+cat > "$work/body" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Claude Code
+Exec=kgx --working-directory=/workspace/code -- zsh -lc "/config/.local/bin/claude --chrome; exec zsh -i"
+Icon=utilities-terminal
+Terminal=false
+Categories=Development;
+EOF
+publish claude-code.desktop
+
+cat > "$work/body" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Claude Duet
+Comment=Open Claude Duet Workspace (Web App)
+Exec=${BROWSER_BIN} ${CHROME_FLAGS} --app=https://claude.ai/duet
+Icon=web-browser
+Terminal=false
+Categories=Network;Office;
+EOF
+publish claude-duet.desktop menu
+
+cat > "$work/body" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Update Claude
+Comment=Upgrade Claude Desktop, Claude Code CLI, Chrome, and Claude Extension
+Exec=kgx --title="Update Claude" -- zsh -lc "/usr/local/bin/box-update; echo; read -r '?Press Enter to close...'"
+Icon=system-software-update
+Terminal=false
+Categories=System;Utility;
+EOF
+publish claude-update.desktop menu
+
+# 只有 Chromium 时链接 Claude Code 的插件连接配置，不覆盖已有配置。
+SRC="$H/.config/google-chrome/NativeMessagingHosts"
+DST="$H/.config/chromium/NativeMessagingHosts"
+if [ "$mode" = install ] && [ "$BROWSER_BIN" = /usr/bin/chromium ] && command -v chromium >/dev/null; then
+  for f in "$SRC"/com.anthropic.claude*.json; do
+    [ -f "$f" ] || continue
+    mkdir -p "$DST"
+    dest="$DST/${f##*/}"
+    if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then ln -s "$f" "$dest"; fi
+  done
+fi

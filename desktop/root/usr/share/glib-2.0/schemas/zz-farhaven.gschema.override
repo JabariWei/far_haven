@@ -1,0 +1,20 @@
+[org.gnome.shell]
+favorite-apps=['org.gnome.Console.desktop', 'org.gnome.Nautilus.desktop', 'google-chrome.desktop', 'com.anthropic.Claude.desktop', 'claude-code.desktop', 'org.gnome.TextEditor.desktop', 'org.gnome.Settings.desktop']
+welcome-dialog-last-shown-version='51'
+
+[org.gnome.desktop.background]
+picture-uri='file:///usr/local/share/notice/farhaven-cloudsea.png'
+picture-uri-dark='file:///usr/local/share/notice/farhaven-cloudsea.png'
+picture-options='zoom'
+
+[org.gnome.desktop.session]
+idle-delay=0
+
+[org.gnome.mutter.devkit]
+launchers=[]
+
+[org.gnome.Settings]
+last-panel='background'
+
+[org.gnome.desktop.interface]
+enable-animations=false

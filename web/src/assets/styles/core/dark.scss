@@ -1,0 +1,18 @@
+/* src/assets/styles/core/dark.scss */
+html.dark {
+  color: var(--art-gray-800);
+  background-color: var(--default-bg-color);
+
+  .el-card {
+    --el-card-bg-color: var(--default-box-color);
+    --el-card-border-color: var(--art-card-border);
+  }
+
+  .el-table {
+    --el-table-bg-color: var(--default-box-color);
+    --el-table-tr-bg-color: var(--default-box-color);
+    --el-table-header-bg-color: var(--default-box-color);
+    --el-table-border-color: var(--art-card-border);
+    --el-table-row-hover-bg-color: var(--art-hover-color);
+  }
+}

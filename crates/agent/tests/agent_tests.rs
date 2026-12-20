@@ -1,0 +1,450 @@
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+fn agent_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_goldcage-agent")
+}
+
+fn call_project(cwd: &Path, req: Value) -> Value {
+    let mut child = Command::new(agent_bin())
+        .arg("project")
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(&req).unwrap())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn project_files_crud_conflict_and_symlink_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    assert_eq!(call_project(root, json!({"op": "mkdir", "path": "sub"}))["ok"], true);
+    let created = call_project(root, json!({"op": "create", "path": "sub/a.txt"}));
+    assert_eq!(created["ok"], true);
+    let v0 = created["version"].as_str().unwrap().to_string();
+    assert_eq!(v0.len(), 64);
+
+    // Write ok
+    let written = call_project(
+        root,
+        json!({"op": "write", "path": "sub/a.txt", "text": "你好\n", "version": v0}),
+    );
+    assert_eq!(written["ok"], true);
+    let v1 = written["version"].as_str().unwrap().to_string();
+    assert_ne!(v0, v1);
+
+    // Stale version conflict
+    let conflict = call_project(
+        root,
+        json!({"op": "write", "path": "sub/a.txt", "text": "bad", "version": v0}),
+    );
+    assert_eq!(conflict["ok"], false);
+    assert_eq!(conflict["code"], "conflict");
+
+    // Read round-trip
+    let read = call_project(root, json!({"op": "read", "path": "sub/a.txt"}));
+    assert_eq!(read["text"], "你好\n");
+    assert_eq!(read["version"], v1);
+
+    // Symlink rejected
+    std::os::unix::fs::symlink(root.join("sub/a.txt"), root.join("link.txt")).unwrap();
+    let sym = call_project(root, json!({"op": "read", "path": "link.txt"}));
+    assert_eq!(sym["ok"], false);
+    assert_eq!(sym["code"], "unsupported");
+
+    // Rename without overwrite
+    let ren = call_project(root, json!({"op": "rename", "path": "sub/a.txt", "to": "sub/b.txt"}));
+    assert_eq!(ren["ok"], true);
+    let listed = call_project(root, json!({"op": "list", "path": "sub"}));
+    assert_eq!(listed["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["entries"][0]["name"], "b.txt");
+
+    // Non-empty dir delete rejected
+    let bad_del = call_project(root, json!({"op": "delete", "path": "sub", "version": ""}));
+    assert_eq!(bad_del["ok"], false);
+    assert_eq!(bad_del["code"], "conflict");
+
+    // File delete + empty dir delete
+    assert_eq!(
+        call_project(root, json!({"op": "delete", "path": "sub/b.txt", "version": v1}))["ok"],
+        true
+    );
+    assert_eq!(
+        call_project(root, json!({"op": "delete", "path": "sub", "version": ""}))["ok"],
+        true
+    );
+}
+
+#[test]
+fn project_serve_multiplexes_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("hello.txt"), "world").unwrap();
+
+    let mut child = Command::new(agent_bin())
+        .args(["project", "--serve"])
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+
+    for (id, req) in [
+        (1, json!({"op": "list", "path": ""})),
+        (2, json!({"op": "read", "path": "hello.txt"})),
+        (3, json!({"op": "preview_file", "path": "hello.txt"})),
+    ] {
+        let line = json!({"id": id, "req": req}).to_string() + "\n";
+        stdin.write_all(line.as_bytes()).unwrap();
+    }
+    stdin.flush().unwrap();
+    drop(stdin);
+
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["res"]["ok"], true, "{v}");
+        seen.push(v["id"].as_u64().unwrap());
+    }
+    seen.sort();
+    assert_eq!(seen, vec![1, 2, 3]);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn project_git_status_diff_stage_unstage_and_filter_block() {
+    if Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").current_dir(root).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(root.join("note.txt"), "one\n").unwrap();
+
+    // Unborn repo status / stage / unstage
+    let st = call_project(root, json!({"op": "git_status", "root": ""}));
+    assert_eq!(st["ok"], true);
+    assert_eq!(st["entries"][0]["x"], "?");
+    let diff = call_project(root, json!({"op": "git_diff", "root": "", "path": "note.txt", "staged": false}));
+    assert_eq!(diff["ok"], true);
+    assert!(diff["diff"].as_str().unwrap().contains("+one"));
+    assert_eq!(call_project(root, json!({"op": "git_stage", "root": "", "path": "note.txt"}))["ok"], true);
+    assert_eq!(call_project(root, json!({"op": "git_unstage", "root": "", "path": "note.txt"}))["ok"], true);
+
+    // Commit, modify, stage
+    git(&["add", "note.txt"]);
+    git(&["commit", "-m", "init"]);
+    std::fs::write(root.join("note.txt"), "one\ntwo\n").unwrap();
+    assert_eq!(call_project(root, json!({"op": "git_stage", "root": "", "path": "note.txt"}))["ok"], true);
+    let staged_diff = call_project(root, json!({"op": "git_diff", "root": "", "path": "note.txt", "staged": true}));
+    assert!(staged_diff["diff"].as_str().unwrap().contains("+two"));
+    assert_eq!(call_project(root, json!({"op": "git_unstage", "root": "", "path": "note.txt"}))["ok"], true);
+
+    // Custom filter must be blocked
+    git(&["config", "filter.evil.clean", "/bin/sh -c 'exit 1'"]);
+    let blocked = call_project(root, json!({"op": "git_diff", "root": "", "path": "note.txt", "staged": false}));
+    assert_eq!(blocked["ok"], false);
+    assert_eq!(blocked["code"], "unsupported");
+}
+
+#[test]
+fn project_preview_sanitizes_html_css_and_inlines_local_assets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("style.css"),
+        "body { color: green; } @import url(https://evil.example/x.css); p { background: url(https://evil.example/a.png); behavior: url(x); }",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("page.html"),
+        r#"<html><head><style>.hdr{color:navy}</style><link rel="stylesheet" href="style.css"><script>alert(1)</script></head><body><div onclick="evil()" class="ok">Hello<style>.x{content:"</style><script>alert(2)</script>"}</style></div><img src="https://evil.example/t.png" alt="blocked"><a href="javascript:alert(3)">link</a><svg><script>alert(4)</script></svg></body></html>"#,
+    )
+    .unwrap();
+    let res = call_project(root, json!({"op": "preview_file", "path": "page.html"}));
+    assert_eq!(res["ok"], true, "{res}");
+    assert_eq!(res["kind"], "html");
+    let html = res["content"].as_str().unwrap();
+    assert!(!html.to_ascii_lowercase().contains("<script"), "{html}");
+    assert!(!html.to_ascii_lowercase().contains("onclick"), "{html}");
+    assert!(!html.to_ascii_lowercase().contains("href="), "{html}");
+    assert!(!html.to_ascii_lowercase().contains("<svg"), "{html}");
+    assert!(!html.contains("https://evil.example"), "{html}");
+    assert!(!html.to_ascii_lowercase().contains("@import"), "{html}");
+    assert!(!html.to_ascii_lowercase().contains("behavior:"), "{html}");
+    assert!(html.contains(".hdr{color:navy}"), "{html}");
+    assert!(html.contains("color: green"), "{html}");
+    assert!(html.contains("blocked"), "{html}");
+    assert!(html.contains("class=\"ok\""), "{html}");
+}
+
+#[test]
+fn project_preview_http_enforces_status_encoding_and_sanitization() {
+    let listener = match TcpListener::bind("127.0.0.1:8081") {
+        Ok(l) => l,
+        Err(_) => return, // Port busy in environment; skip live loopback bind.
+    };
+    let handle = std::thread::spawn(move || {
+        for stream in listener.incoming().take(3) {
+            let mut s = stream.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first = req.lines().next().unwrap_or("");
+            let resp = if first.starts_with("GET /redir ") {
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:8081/ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+            } else if first.starts_with("GET /gzip ") {
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()
+            } else {
+                let body = "<h1>Hi</h1><script>boom()</script>";
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+                    body.len()
+                )
+            };
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let ok = call_project(dir.path(), json!({"op": "preview_http", "port": 8081, "path": "/html"}));
+    assert_eq!(ok["ok"], true, "{ok}");
+    assert_eq!(ok["kind"], "html");
+    assert!(ok["content"].as_str().unwrap().contains("<h1>Hi</h1>"));
+    assert!(!ok["content"].as_str().unwrap().contains("<script"));
+
+    let redir = call_project(dir.path(), json!({"op": "preview_http", "port": 8081, "path": "/redir"}));
+    assert_eq!(redir["ok"], false);
+    assert_eq!(redir["code"], "unsupported");
+
+    let gz = call_project(dir.path(), json!({"op": "preview_http", "port": 8081, "path": "/gzip"}));
+    assert_eq!(gz["ok"], false);
+    assert_eq!(gz["code"], "unsupported");
+
+    let _ = handle.join();
+}
+
+#[test]
+fn chat_agent_handles_qa_tools_and_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mock_cli = root.join("claude");
+    std::fs::write(
+        &mock_cli,
+        r#"#!/bin/sh
+case "$*" in
+  *permission-prompt-tool*)
+    read -r user_msg
+    printf '%s\n' '{"type":"system","subtype":"init","session_id":"cli-sess-1"}'
+    printf '%s\n' '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","toolUseID":"tu-1","input":{"command":"echo hi"}}}'
+    read -r resp
+    case "$resp" in
+      *'"behavior":"allow"'*)
+        printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-1","content":"hi","is_error":false}]}}'
+        printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Tool ran"}}}'
+        printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Tool ran","session_id":"cli-sess-1"}'
+        ;;
+      *)
+        printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-1","content":"denied","is_error":true}]}}'
+        printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Tool denied","session_id":"cli-sess-1"}'
+        ;;
+    esac
+    ;;
+  *)
+    cat >/dev/null
+    printf '%s\n' '{"type":"system","subtype":"init","session_id":"cli-qa-1"}'
+    printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello "}}}'
+    printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Rust"}}}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Hello Rust","session_id":"cli-qa-1"}'
+    ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&mock_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut child = Command::new(agent_bin())
+        .arg("chat")
+        .env("FARHAVEN_CHAT_ROOT", root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+
+    let read_ev = |r: &mut BufReader<_>| -> Value {
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+
+    assert_eq!(read_ev(&mut reader)["type"], "ready");
+
+    // QA turn
+    writeln!(stdin, "{}", json!({"type": "send", "text": "hi"})).unwrap();
+    stdin.flush().unwrap();
+    let mut got_done = false;
+    let mut text = String::new();
+    while !got_done {
+        let ev = read_ev(&mut reader);
+        if ev["type"] == "delta" {
+            text.push_str(ev["text"].as_str().unwrap());
+        } else if ev["type"] == "done" {
+            got_done = true;
+        }
+    }
+    assert_eq!(text, "Hello Rust");
+
+    // Create second session and run tool approval turn
+    writeln!(stdin, "{}", json!({"type": "create", "title": "工具会话"})).unwrap();
+    stdin.flush().unwrap();
+    let mut new_sid = String::new();
+    loop {
+        let ev = read_ev(&mut reader);
+        if ev["type"] == "selected" {
+            new_sid = ev["id"].as_str().unwrap().to_string();
+        } else if ev["type"] == "sessions" {
+            assert_eq!(ev["active"], new_sid);
+            break;
+        }
+    }
+
+    writeln!(stdin, "{}", json!({"type": "send", "text": "run", "tools": true})).unwrap();
+    stdin.flush().unwrap();
+    let pending_id = loop {
+        let ev = read_ev(&mut reader);
+        if ev["type"] == "tool" && ev["status"] == "pending" {
+            break ev["id"].as_str().unwrap().to_string();
+        }
+    };
+    writeln!(stdin, "{}", json!({"type": "decision", "id": pending_id, "allow": true})).unwrap();
+    stdin.flush().unwrap();
+    let mut saw_success = false;
+    loop {
+        let ev = read_ev(&mut reader);
+        if ev["type"] == "tool" && ev["status"] == "success" {
+            saw_success = true;
+        } else if ev["type"] == "done" {
+            break;
+        }
+    }
+    assert!(saw_success);
+
+    // Delete second session -> falls back to main
+    writeln!(stdin, "{}", json!({"type": "delete", "id": new_sid})).unwrap();
+    stdin.flush().unwrap();
+    loop {
+        let ev = read_ev(&mut reader);
+        if ev["type"] == "sessions" {
+            assert_eq!(ev["active"], "main");
+            assert_eq!(ev["items"].as_array().unwrap().len(), 1);
+            break;
+        }
+    }
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn pty_agent_runs_shell_replays_history_takes_over_and_terminates() {
+    let mut c1 = Command::new(agent_bin())
+        .args(["pty", "4", "80", "24"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut in1 = c1.stdin.take().unwrap();
+    let out1 = c1.stdout.take().unwrap();
+    let events1 = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let ev1_clone = Arc::clone(&events1);
+    let t1 = std::thread::spawn(move || {
+        for line in BufReader::new(out1).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                ev1_clone.lock().unwrap().push(v);
+            }
+        }
+    });
+
+    let wait_for = |evs: &Arc<Mutex<Vec<Value>>>, pred: &dyn Fn(&Value) -> bool| -> bool {
+        let dl = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < dl {
+            if evs.lock().unwrap().iter().any(pred) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    };
+
+    assert!(wait_for(&events1, &|v| v["type"] == "ready" && v["resumed"] == false));
+    writeln!(in1, "{}", json!({"type": "input", "data": "echo PTY_TOKEN_OK\r"})).unwrap();
+    in1.flush().unwrap();
+    assert!(wait_for(&events1, &|v| {
+        v["type"] == "output" && v["data"].as_str().is_some_and(|s| s.contains("PTY_TOKEN_OK"))
+    }));
+
+    // Second client takes over slot 4.
+    let mut c2 = Command::new(agent_bin())
+        .args(["pty", "4", "100", "30"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut in2 = c2.stdin.take().unwrap();
+    let out2 = c2.stdout.take().unwrap();
+    let events2 = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let ev2_clone = Arc::clone(&events2);
+    let t2 = std::thread::spawn(move || {
+        for line in BufReader::new(out2).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                ev2_clone.lock().unwrap().push(v);
+            }
+        }
+    });
+
+    assert!(wait_for(&events1, &|v| v["type"] == "taken"));
+    assert!(wait_for(&events2, &|v| v["type"] == "ready" && v["resumed"] == true));
+    assert!(wait_for(&events2, &|v| {
+        v["type"] == "output" && v["data"].as_str().is_some_and(|s| s.contains("PTY_TOKEN_OK"))
+    }));
+
+    writeln!(in2, "{}", json!({"type": "terminate"})).unwrap();
+    in2.flush().unwrap();
+    assert!(wait_for(&events2, &|v| v["type"] == "exit"));
+
+    drop(in1);
+    drop(in2);
+    let _ = c1.wait();
+    let _ = c2.wait();
+    let _ = t1.join();
+    let _ = t2.join();
+}

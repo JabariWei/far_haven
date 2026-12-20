@@ -1,0 +1,246 @@
+/* src/assets/styles/core/tokens.css */
+
+:root {
+  /* 主色：运行时由 setThemeColor() 覆盖 */
+  --el-color-primary: #5d87ff;
+  --el-color-primary-light-1: #6d93ff;
+  --el-color-primary-light-2: #7d9fff;
+  --el-color-primary-light-3: #8dabff;
+  --el-color-primary-light-4: #9db7ff;
+  --el-color-primary-light-5: #aec3ff;
+  --el-color-primary-light-6: #becfff;
+  --el-color-primary-light-7: #cedbff;
+  --el-color-primary-light-8: #dee7ff;
+  --el-color-primary-light-9: #eef3ff;
+  --el-color-primary-dark-2: #4a6ccc;
+
+  --main-color: var(--el-color-primary);
+  --theme-color: var(--main-color);
+
+  /* Tailwind 语义色（与 art-design-pro 的 @theme 对应）
+     --art-primary 是静态强调色，不跟主题；主品牌色用 --theme-color */
+  --art-primary: oklch(0.7 0.23 260);
+  --art-secondary: oklch(0.72 0.19 231.6);
+
+  /* 基础表面与边框 */
+  --art-color: #ffffff;
+  --default-bg-color: #fafbfc;
+  --default-box-color: #ffffff;
+  --art-card-border: rgba(0, 0, 0, 0.08);
+  --default-border: #e2e8ee;
+  --default-border-dashed: #dbdfe9;
+  --art-hover-color: #edeff0;
+  --art-active-color: #f2f4f5;
+  --art-el-active-color: #f2f4f5;
+
+  /* 灰阶（亮色 100 最浅，900 最深） */
+  --art-gray-100: #f9fafb;
+  --art-gray-200: #f2f4f5;
+  --art-gray-300: #e6eaeb;
+  --art-gray-400: #dbdfe1;
+  --art-gray-500: #949eb7;
+  --art-gray-600: #7987a1;
+  --art-gray-700: #4d5875;
+  --art-gray-800: #383853;
+  --art-gray-900: #323251;
+
+  /* Tailwind 语义状态色 */
+  --art-success: oklch(0.78 0.17 166.1);
+  --art-warning: oklch(0.78 0.14 75.5);
+  --art-danger: oklch(0.68 0.22 25.3);
+  --art-error: oklch(0.73 0.15 25.3);
+  --art-info: oklch(0.58 0.03 254.1);
+
+  /* Element Plus 状态色（与 el-light.scss 对应） */
+  --el-color-success: #13deb9;
+  --el-color-warning: #ffae1f;
+  --el-color-danger: #ff4d4f;
+  --el-color-error: #fa896b;
+
+  /* 4px 间距刻度（对应 DESIGN.md 2.2） */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  /* 字号扩展刻度（指标卡大数字） */
+  --art-text-metric: 1.625rem; /* 26px (基于 html 16px) */
+
+  /* 圆角与控件尺寸 */
+  --custom-radius: 0.75rem; /* 12px */
+  --el-component-custom-height: 36px;
+  --el-component-size: var(--el-component-custom-height);
+  --el-border-radius-base: calc(var(--custom-radius) / 3 + 2px);
+  --el-border-radius-small: calc(var(--custom-radius) / 3 + 4px);
+  --el-messagebox-border-radius: calc(var(--custom-radius) / 3 + 4px);
+  --el-popover-border-radius: calc(var(--custom-radius) / 3 + 4px);
+
+  /* 登录页沉浸场景（昼）：遮罩、文案、透明顶栏、卡片与控件（暗色在 html.dark 中成对覆盖） */
+  --login-scrim:
+    radial-gradient(ellipse 48% 46% at 20% 39%, rgba(5, 15, 40, 0.62) 0%, rgba(5, 15, 40, 0.6) 30%, rgba(6, 18, 46, 0.52) 52%, rgba(7, 22, 52, 0.4) 68%, rgba(7, 22, 52, 0.2) 82%, rgba(8, 24, 56, 0.05) 94%, rgba(8, 24, 56, 0) 100%),
+    linear-gradient(90deg, rgba(5, 15, 40, 0.32) 0%, rgba(6, 18, 46, 0.28) 24%, rgba(7, 22, 52, 0.24) 40%, rgba(8, 24, 56, 0.18) 50%, rgba(8, 24, 56, 0.08) 60%, rgba(8, 24, 56, 0) 68%),
+    linear-gradient(180deg, rgba(4, 12, 34, 0.44) 0px, rgba(4, 12, 34, 0.22) 60px, rgba(4, 12, 34, 0) 136px);
+  --login-scrim-narrow:
+    linear-gradient(180deg, rgba(4, 13, 36, 0.64) 0%, rgba(5, 15, 40, 0.66) 18%, rgba(5, 16, 42, 0.6) 42%, rgba(5, 16, 42, 0.42) 60%, rgba(5, 16, 42, 0.16) 78%, rgba(5, 16, 42, 0) 94%);
+  --login-copy-aura:
+    radial-gradient(ellipse 50% 50% at 50% 50%, rgba(5, 15, 40, 0.2) 0%, rgba(5, 15, 40, 0.2) 55%, rgba(6, 18, 46, 0.19) 72%, rgba(6, 18, 46, 0.09) 86%, rgba(6, 18, 46, 0) 100%);
+  --login-slogan-ink: #fff7e8;
+  --login-slogan-gold: #ffe1a6;
+  --login-lead-ink: rgba(255, 244, 226, 0.93);
+  --login-title-shadow: 0 2px 24px rgba(3, 10, 28, 0.46), 0 1px 3px rgba(3, 10, 28, 0.32);
+  --login-lead-shadow: 0 1px 12px rgba(3, 10, 28, 0.42);
+  --login-topbar-ink: #fff7e8;
+  --login-topbar-shadow: 0 1px 12px rgba(3, 10, 28, 0.48);
+  --login-toggle-bg: rgba(9, 24, 56, 0.34);
+  --login-toggle-bg-hover: rgba(9, 24, 56, 0.5);
+  --login-toggle-border: rgba(255, 255, 255, 0.42);
+  --login-toggle-ink: #fffaf0;
+  --login-toggle-shadow: 0 8px 24px rgba(3, 10, 28, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --login-toggle-focus: rgba(255, 225, 166, 0.92);
+  --login-card-bg: rgba(255, 250, 241, 0.93);
+  --login-card-border: rgba(255, 255, 255, 0.84);
+  --login-card-shadow:
+    0 28px 72px rgba(8, 26, 62, 0.32),
+    0 10px 28px rgba(8, 25, 58, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94);
+  --login-card-backdrop: blur(20px) saturate(125%);
+  --login-card-ink: #1f2b4a;
+  --login-card-muted: #4d5a78;
+  --login-error-text: #b42318;
+  --login-field-bg: rgba(255, 255, 255, 0.78);
+  --login-field-border: rgba(31, 43, 74, 0.24);
+  --login-field-border-hover: rgba(63, 106, 232, 0.6);
+  --login-field-placeholder: #55627f;
+  --login-focus-border: #3f6ae8;
+  --login-focus-ring: rgba(63, 106, 232, 0.24);
+  --login-submit-bg: #3f6ae8;
+  --login-submit-bg-hover: #355ed9;
+  --login-submit-bg-active: #2b4fc0;
+  --login-submit-text: #ffffff;
+  --login-submit-shadow: 0 12px 24px rgba(63, 106, 232, 0.28);
+  --login-submit-disabled-bg: rgba(63, 106, 232, 0.26);
+  --login-submit-disabled-border: rgba(63, 106, 232, 0.48);
+  --login-submit-disabled-text: #1c2f6d;
+
+  /* 登录页响应式排版：App.vue 只读取变量，断点覆写集中在文件末尾 */
+  --login-slogan-size: clamp(34px, 3.4vw, 50px);
+  --login-lead-size: clamp(15px, 1.2vw, 17px);
+  --login-title-size: 20px;
+  --login-label-size: 14px;
+  --login-note-size: 12px;
+
+  /* 布局尺寸（有标签页时由 useAutoLayoutHeight() 在运行时覆写 --art-full-height） */
+  --menu-width: 230px;
+  --menu-collapsed-width: 64px;
+  --header-height: 60px;
+  --art-full-height: calc(100vh - var(--header-height));
+}
+
+html.dark {
+  --art-color: #000000;
+  --default-bg-color: #070707;
+  --default-box-color: #161618;
+  --art-card-border: rgba(255, 255, 255, 0.08);
+  --default-border: rgba(255, 255, 255, 0.1);
+  --default-border-dashed: #363843;
+  --art-hover-color: #252530;
+  --art-active-color: #202226;
+  --art-el-active-color: #2e2e38;
+
+  /* 暗色灰阶反向：100 最深，900 最浅 */
+  --art-gray-100: #110f0f;
+  --art-gray-200: #17171c;
+  --art-gray-300: #393946;
+  --art-gray-400: #505062;
+  --art-gray-500: #73738c;
+  --art-gray-600: #8f8fa3;
+  --art-gray-700: #ababba;
+  --art-gray-800: #c7c7d1;
+  --art-gray-900: #e3e3e8;
+
+  /* 登录页沉浸场景（夜）：轻遮罩、暖白文案、墨蓝玻璃与控件 */
+  --login-scrim:
+    linear-gradient(90deg, rgba(2, 8, 24, 0.46) 0%, rgba(3, 10, 28, 0.38) 24%, rgba(3, 10, 28, 0.28) 40%, rgba(4, 12, 32, 0.16) 52%, rgba(4, 12, 32, 0.05) 61%, rgba(4, 12, 32, 0) 68%),
+    linear-gradient(180deg, rgba(2, 7, 22, 0.6) 0px, rgba(2, 7, 22, 0.52) 60px, rgba(2, 7, 22, 0) 128px);
+  --login-scrim-narrow:
+    linear-gradient(180deg, rgba(2, 7, 22, 0.6) 0px, rgba(2, 7, 22, 0.52) 60px, rgba(2, 7, 22, 0) 128px),
+    linear-gradient(180deg, rgba(2, 8, 24, 0.38) 0%, rgba(3, 10, 28, 0.34) 20%, rgba(3, 10, 28, 0.24) 46%, rgba(3, 10, 28, 0.12) 68%, rgba(3, 10, 28, 0) 92%);
+  --login-copy-aura:
+    radial-gradient(ellipse 50% 50% at 50% 50%, rgba(2, 6, 20, 0.52) 0%, rgba(2, 6, 20, 0.51) 55%, rgba(2, 6, 20, 0.5) 72%, rgba(2, 6, 20, 0.24) 86%, rgba(2, 6, 20, 0) 100%);
+  --login-slogan-ink: #fbf5e7;
+  --login-slogan-gold: #f4d38e;
+  --login-lead-ink: rgba(244, 238, 225, 0.94);
+  --login-title-shadow: 0 2px 24px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.36);
+  --login-lead-shadow: 0 1px 12px rgba(0, 0, 0, 0.46);
+  --login-topbar-ink: #fbf5e7;
+  --login-topbar-shadow: 0 1px 12px rgba(0, 0, 0, 0.5);
+  --login-toggle-bg: rgba(12, 20, 46, 0.42);
+  --login-toggle-bg-hover: rgba(18, 28, 62, 0.58);
+  --login-toggle-border: rgba(198, 212, 255, 0.34);
+  --login-toggle-ink: #f8f4e8;
+  --login-toggle-shadow: 0 8px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --login-toggle-focus: rgba(244, 211, 142, 0.92);
+  --login-card-bg: rgba(10, 18, 42, 0.82);
+  --login-card-border: rgba(180, 198, 255, 0.22);
+  --login-card-shadow:
+    0 28px 72px rgba(0, 0, 0, 0.52),
+    0 10px 28px rgba(14, 24, 68, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --login-card-ink: #f5f2e8;
+  --login-card-muted: #b9c3de;
+  --login-error-text: #ffb4b4;
+  --login-field-bg: rgba(5, 10, 26, 0.5);
+  --login-field-border: rgba(190, 208, 255, 0.28);
+  --login-field-border-hover: rgba(154, 179, 255, 0.7);
+  --login-field-placeholder: #a6b2cf;
+  --login-focus-border: #a8beff;
+  --login-focus-ring: rgba(141, 171, 255, 0.28);
+  --login-submit-shadow: 0 12px 24px rgba(0, 0, 0, 0.36);
+  --login-submit-disabled-bg: rgba(124, 158, 255, 0.3);
+  --login-submit-disabled-border: rgba(156, 184, 255, 0.5);
+  --login-submit-disabled-text: #f0f4ff;
+}
+
+/* 登录页响应式排版断点 */
+@media (max-width: 1023px) {
+  :root {
+    --login-slogan-size: clamp(28px, 5.2vw, 38px);
+    --login-lead-size: 14px;
+  }
+}
+
+@media (min-width: 640px) and (max-width: 1023px) {
+  :root { --login-lead-size: 15px; }
+}
+
+@media (min-width: 640px) and (max-width: 1023px) and (orientation: landscape) {
+  :root {
+    --login-slogan-size: clamp(27px, 3.5vw, 32px);
+    --login-lead-size: 13px;
+  }
+}
+
+@media (min-width: 640px) and (max-width: 767px) and (orientation: landscape) {
+  :root {
+    --login-slogan-size: 22px;
+    --login-lead-size: 12px;
+  }
+}
+
+@media (min-width: 1024px) and (max-height: 560px) and (orientation: landscape) {
+  :root {
+    --login-slogan-size: 34px;
+    --login-lead-size: 13px;
+  }
+}
+
+@media (max-width: 639px) and (max-height: 500px) {
+  :root {
+    --login-slogan-size: 26px;
+    --login-lead-size: 13px;
+  }
+}

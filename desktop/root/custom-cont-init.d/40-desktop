@@ -1,0 +1,12 @@
+#!/usr/bin/with-contenv bash
+# 同步远程桌面网页端的固定像素密度（= GDK_SCALE）。
+set -e
+WEB=/usr/share/selkies/web-fixed
+if [ -d "$WEB" ]; then
+  dpr="${GDK_SCALE:-2}"; [[ "$dpr" =~ ^[1-9][0-9]*$ ]] || dpr=2
+  sed -i -E "s#/\*dpr\*/[0-9.]+/\*/dpr\*/#/*dpr*/${dpr}/*/dpr*/#" "$WEB/index.html"
+  for f in manifest.json favicon.ico icon.png icon-512.png; do
+    [ -f "/usr/share/selkies/web/$f" ] && cp -f "/usr/share/selkies/web/$f" "$WEB/$f"
+  done
+  printf '%s' "$WEB" > /run/s6/container_environment/SELKIES_WEB_ROOT
+fi

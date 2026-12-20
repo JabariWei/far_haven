@@ -1,0 +1,63 @@
+#!/usr/bin/with-contenv bash
+# 先配置系统，再以桌面用户写入持久卷，避免递归改动用户资料的所有权。
+set -e
+H=/config
+
+if [ "${1:-}" != --user ]; then
+  # 1) sudo 免密码，保留代理和时区语言变量
+  cat > /etc/sudoers.d/90-nopasswd <<'EOF'
+Defaults env_keep += "http_proxy https_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY BOX_PROXY TZ LANG LC_ALL LANGUAGE"
+abc ALL=(ALL) NOPASSWD:ALL
+EOF
+  chmod 440 /etc/sudoers.d/90-nopasswd
+  /usr/local/bin/box-browser-policy >/dev/null || { echo "[init] 浏览器策略安装失败" >&2; exit 20; }
+  # 旧版本会以 root 创建 .profile。
+  if [ -f "$H/.profile" ] && [ ! -L "$H/.profile" ] && [ -O "$H/.profile" ]; then
+    chown -h abc:abc "$H/.profile"
+  fi
+  # 桌面底座可能以 root 创建 mimeapps.list 及其父目录，导致 CLI 和启动器无法写入。
+  # 逐层检查旧卷的目录，遇到链接即停止；不递归改动用户资料。
+  for path in "$H/.local" "$H/.local/share" "$H/.local/share/applications"; do
+    [ ! -L "$path" ] || break
+    if [ -d "$path" ] && [ -O "$path" ]; then
+      chown -h abc:abc "$path"
+    fi
+  done
+  exec s6-setuidgid abc env HOME="$H" bash "$0" --user
+fi
+
+mkdir -p "$H/.local/share/applications"
+
+# 只初始化缺失的配置；用户已有的 Zsh 设置（包括符号链接）始终优先。
+if [ ! -e "$H/.zshrc" ] && [ ! -L "$H/.zshrc" ]; then
+  mkdir -p "$H/.oh-my-zsh/custom" "$H/.cache/oh-my-zsh"
+  install -m 644 /usr/local/share/shell/zshrc "$H/.zshrc"
+fi
+
+# 2) 首次安装失败仍完成桌面配置，最后把错误码交给初始化程序。
+status=0
+/usr/local/bin/box-cli init || status=$?
+for profile in "$H/.bashrc" "$H/.profile"; do
+  grep -qF '.local/bin' "$profile" 2>/dev/null || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$profile"
+done
+
+# 3) 启动器：Chrome / Claude 桌面版使用命名空间沙箱，权限由 Compose seccomp 策略限定。
+/usr/local/bin/box-launchers || { echo "[init] 启动器生成失败" >&2; exit 21; }
+
+# 4) GNOME 会话直接启动钥匙环，无须在用户目录写入自启动项。
+mkdir -p "$H/.config/autostart"
+# 5) 锁定 Chrome Accept-Language 为 en-US,en，清除账号同步带进来的 zh-CN 语言项
+CHROME_PREFS="$H/.config/google-chrome/Default/Preferences"
+if [ -f "$CHROME_PREFS" ] && command -v jq >/dev/null 2>&1; then
+  tmp_prefs="$(mktemp "$CHROME_PREFS.XXXXXX")"
+  if ! jq -e '.intl.accept_languages = "en-US,en" | .intl.selected_languages = "en-US,en" | .spellcheck.dictionaries = ["en-US"] | del(.account_values.intl, .account_values.translate_recent_target, .account_values.translate_recent_targets, .translate_blocked_languages, .translate_recent_target)' "$CHROME_PREFS" > "$tmp_prefs" 2>/dev/null; then
+    echo "[init] 无法解析 Chrome Preferences，已保留原文件" >&2
+    rm -f "$tmp_prefs"
+  elif cmp -s "$tmp_prefs" "$CHROME_PREFS"; then
+    rm -f "$tmp_prefs"
+  else
+    mv "$tmp_prefs" "$CHROME_PREFS"
+  fi
+fi
+
+exit "$status"

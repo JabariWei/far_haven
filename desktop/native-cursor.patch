@@ -1,0 +1,185 @@
+--- a/mdk/mdk-monitor.c
++++ b/mdk/mdk-monitor.c
+@@ -592,6 +592,16 @@
+ 
+   scale = gdk_surface_get_scale (surface);
+   mdk_stream_set_scale (monitor->stream, scale);
++}
++
++static void
++on_cursor_changed (MdkStream  *stream,
++                   GdkCursor  *cursor,
++                   MdkMonitor *monitor)
++{
++  if (monitor->stream == stream &&
++      !mdk_context_get_emulate_touch (monitor->context))
++    gtk_widget_set_cursor (GTK_WIDGET (monitor), cursor);
+ }
+ 
+ static void
+@@ -623,6 +633,8 @@
+       return;
+     }
+ 
++  g_signal_connect_object (monitor->stream, "cursor-changed",
++                           G_CALLBACK (on_cursor_changed), monitor, 0);
+   gtk_picture_set_paintable (GTK_PICTURE (monitor->picture),
+                              GDK_PAINTABLE (monitor->stream));
+ 
+--- a/mdk/mdk-stream.c
++++ b/mdk/mdk-stream.c
+@@ -107,13 +107,8 @@
+ 
+   GMainContext *main_context;
+ 
+-  struct {
+-    gboolean valid;
+-    float x, y;
+-    float hotspot_x, hotspot_y;
+-    float width, height;
+-    GdkPaintable *paintable;
+-  } cursor;
++  GdkCursor *cursor;
++  gboolean cursor_visible;
+ };
+ 
+ #define PARAMS_BUFFER_SIZE 1024
+@@ -668,22 +663,22 @@
+   cursor = spa_buffer_find_meta_data (spa_buffer,
+                                       SPA_META_Cursor,
+                                       sizeof (*cursor));
+-  stream->cursor.valid = cursor && spa_meta_cursor_is_valid (cursor);
+-  if (stream->cursor.valid)
++  /* XFixes forwards shapes to Selkies. Position-only events must not
++   * repaint the desktop or replace the current sprite. */
++  gboolean visible = cursor && spa_meta_cursor_is_valid (cursor);
++  if (visible == stream->cursor_visible && (!visible || !cursor->bitmap_offset))
++    return;
++
++  stream->cursor_visible = visible;
++  if (visible && cursor->bitmap_offset)
+     {
+-      struct spa_meta_bitmap *bitmap = NULL;
++      struct spa_meta_bitmap *bitmap =
++        SPA_MEMBER (cursor, cursor->bitmap_offset, struct spa_meta_bitmap);
+       GdkMemoryFormat gdk_format;
+       uint32_t bpp;
+ 
+-      if (cursor->bitmap_offset)
+-        {
+-          bitmap = SPA_MEMBER (cursor,
+-                               cursor->bitmap_offset,
+-                               struct spa_meta_bitmap);
+-        }
+-
+-      if (bitmap &&
+-          bitmap->size.width > 0 &&
++      g_clear_object (&stream->cursor);
++      if (bitmap->size.width > 0 &&
+           bitmap->size.height > 0 &&
+           spa_pixel_format_to_gdk_memory_format (bitmap->format,
+                                                  &gdk_format,
+@@ -694,10 +689,6 @@
+           const uint8_t *bitmap_data;
+ 
+           bitmap_data = SPA_MEMBER (bitmap, bitmap->offset, uint8_t);
+-          stream->cursor.width = bitmap->size.width;
+-          stream->cursor.height = bitmap->size.height;
+-          stream->cursor.hotspot_x = cursor->hotspot.x;
+-          stream->cursor.hotspot_y = cursor->hotspot.y;
+ 
+           bytes = g_bytes_new (bitmap_data,
+                                bitmap->size.width * bitmap->size.height * bpp);
+@@ -707,19 +698,20 @@
+                                             gdk_format,
+                                             bytes,
+                                             bitmap->stride);
+-          g_set_object (&stream->cursor.paintable, GDK_PAINTABLE (texture));
++          stream->cursor = gdk_cursor_new_from_texture (
++            texture,
++            CLAMP (cursor->hotspot.x, 0, (int) bitmap->size.width - 1),
++            CLAMP (cursor->hotspot.y, 0, (int) bitmap->size.height - 1),
++            NULL);
+         }
++    }
+ 
+-      stream->cursor.x = cursor->position.x;
+-      stream->cursor.y = cursor->position.y;
+-
+-      g_debug ("Stream has cursor %.0lfx%.0lf +%.0lf+%.0lf (hotspot: %.0lfx%.0lf)",
+-               stream->cursor.x,
+-               stream->cursor.y,
+-               stream->cursor.width,
+-               stream->cursor.height,
+-               stream->cursor.hotspot_x,
+-               stream->cursor.hotspot_y);
++  if (visible && stream->cursor)
++    g_signal_emit_by_name (stream, "cursor-changed", stream->cursor);
++  else
++    {
++      g_autoptr (GdkCursor) hidden = gdk_cursor_new_from_name ("none", NULL);
++      g_signal_emit_by_name (stream, "cursor-changed", hidden);
+     }
+ }
+ 
+@@ -963,7 +955,7 @@
+       pw_stream_queue_buffer (stream->pipewire_stream, buffer);
+     }
+ 
+-  if (!pw_stream_is_driving (stream->pipewire_stream))
++  if (has_buffer && !pw_stream_is_driving (stream->pipewire_stream))
+     gdk_paintable_invalidate_contents (GDK_PAINTABLE (stream));
+ 
+   g_clear_pointer (&damage_region, cairo_region_destroy);
+@@ -1106,32 +1098,6 @@
+     render_compositor_frame (stream);
+ 
+   gdk_paintable_snapshot (stream->paintable, snapshot, width, height);
+-
+-  if (stream->cursor.valid && stream->cursor.paintable)
+-    {
+-      float scale = MIN ((float) width / stream->width,
+-                         (float) height / stream->height);
+-      float x_offset = stream->cursor.x - stream->cursor.hotspot_x;
+-      float y_offset = stream->cursor.y - stream->cursor.hotspot_y;
+-
+-      gtk_snapshot_save (snapshot);
+-      gtk_snapshot_push_clip (snapshot,
+-                              &GRAPHENE_RECT_INIT (0,
+-                                                   0,
+-                                                   (float) width,
+-                                                   (float) height));
+-      gtk_snapshot_scale (snapshot, scale, scale);
+-      gtk_snapshot_translate (snapshot,
+-                              &GRAPHENE_POINT_INIT (x_offset, y_offset));
+-
+-      gdk_paintable_snapshot (stream->cursor.paintable,
+-                              snapshot,
+-                              stream->cursor.width,
+-                              stream->cursor.height);
+-
+-      gtk_snapshot_pop (snapshot);
+-      gtk_snapshot_restore (snapshot);
+-    }
+ 
+   if (stream->process_requested &&
+       !stream->reinvalidate_source_id &&
+@@ -1463,6 +1429,7 @@
+   g_clear_object (&stream->proxy);
+   g_clear_pointer (&stream->formats, g_array_unref);
+   g_clear_object (&stream->paintable);
++  g_clear_object (&stream->cursor);
+   g_clear_pointer (&stream->mapping_id, g_free);
+   g_clear_pointer (&stream->main_context, g_main_context_unref);
+ 
+@@ -1478,6 +1445,10 @@
+   object_class->get_property = mdk_stream_get_property;
+   object_class->finalize = mdk_stream_finalize;
+ 
++  g_signal_new ("cursor-changed", G_TYPE_FROM_CLASS (klass),
++                G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
++                G_TYPE_NONE, 1, GDK_TYPE_CURSOR);
++
+   obj_props[PROP_SESSION] =
+     g_param_spec_object ("session", NULL, NULL,
+                          MDK_TYPE_SESSION,

@@ -1,0 +1,31 @@
+# 本机个人配置与代理端口（开源时请勿提交，使用 .example 模板）
+.env
+.env.local
+proxy/sing-box.json
+compose.override.yaml
+compose.override.yml
+docker-compose.override.yaml
+docker-compose.override.yml
+.env.tmp.*
+proxy/.sing-box.*
+instances/
+.goldcage-rebuild.lock/
+/target/
+/web/node_modules/
+/web/dist/
+/.goldcage-token
+.openchamber/
+
+# 内部交接与备份文件
+HANDOFF.md
+*.bak
+*.tar.gz
+
+# 本地编译产物
+*.so
+*.log
+__pycache__/
+
+# 系统临时文件
+.DS_Store
+Thumbs.db

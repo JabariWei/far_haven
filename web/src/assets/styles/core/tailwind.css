@@ -1,0 +1,104 @@
+/* src/assets/styles/core/tailwind.css */
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  /* 品牌与状态语义色（映射自 tokens.css） */
+  --color-theme: var(--theme-color);
+  --color-primary: var(--art-primary);
+  --color-secondary: var(--art-secondary);
+  --color-success: var(--art-success);
+  --color-warning: var(--art-warning);
+  --color-danger: var(--art-danger);
+  --color-error: var(--art-error);
+  --color-info: var(--art-info);
+
+  /* 表面、交互与边框（保持与 art-design-pro 原名一致，确保 bg-hover-color / bg-active-color 可用） */
+  --color-box: var(--default-box-color);
+  --color-page: var(--default-bg-color);
+  --color-hover-color: var(--art-hover-color);
+  --color-active-color: var(--art-active-color);
+  --color-el-active-color: var(--art-el-active-color);
+  --color-hover: var(--art-hover-color);
+  --color-active: var(--art-active-color);
+  --color-border: var(--default-border);
+  --color-card-border: var(--art-card-border);
+
+  /* 9 级语义灰阶：bg-g-100..900 / text-g-100..900 / border-g-100..900 */
+  --color-g-100: var(--art-gray-100);
+  --color-g-200: var(--art-gray-200);
+  --color-g-300: var(--art-gray-300);
+  --color-g-400: var(--art-gray-400);
+  --color-g-500: var(--art-gray-500);
+  --color-g-600: var(--art-gray-600);
+  --color-g-700: var(--art-gray-700);
+  --color-g-800: var(--art-gray-800);
+  --color-g-900: var(--art-gray-900);
+
+  /* 字号扩展：text-metric = 26px（用于仪表盘指标卡数字，避免写 text-[26px] 任意值） */
+  --text-metric: var(--art-text-metric);
+  --text-metric--line-height: 1.3;
+
+  /* 圆角派生：与 art-design-pro 原生公式完全一致（默认 --custom-radius: 12px 时 xs=6px, sm=8px） */
+  --radius-custom-xs: calc(var(--custom-radius) / 2);
+  --radius-custom-sm: calc(var(--custom-radius) / 2 + 2px);
+  --radius-art-card: calc(var(--custom-radius) + 4px);
+}
+
+/* art-design-pro 高频内置工具类（复制 Art* 组件时强依赖） */
+@layer utilities {
+  .flex-c {
+    display: flex;
+    align-items: center;
+  }
+
+  .flex-b {
+    display: flex;
+    justify-content: space-between;
+  }
+
+  .flex-cc {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .flex-cb {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .c-p {
+    cursor: pointer;
+  }
+
+  .tad-200 {
+    transition: all 0.2s;
+  }
+
+  .tad-300 {
+    transition: all 0.3s;
+  }
+
+  .border-full-d {
+    border: 1px solid var(--default-border);
+  }
+
+  .border-t-d {
+    border-top: 1px solid var(--default-border);
+  }
+
+  .border-b-d {
+    border-bottom: 1px solid var(--default-border);
+  }
+
+  .border-l-d {
+    border-left: 1px solid var(--default-border);
+  }
+
+  .border-r-d {
+    border-right: 1px solid var(--default-border);
+  }
+}

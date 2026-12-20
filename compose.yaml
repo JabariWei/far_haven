@@ -1,0 +1,130 @@
+# FarHaven（远栖） —— 隔离开发桌面
+# Linux 桌面 + Claude 桌面版 + Claude Code + Chrome，在本机浏览器里打开使用。
+# sudo 免密开放；容器没有 SYS_ADMIN / NET_ADMIN 能力，sudo 也卸不掉伪造的机器信息。
+#
+# 多开：同一份 compose.yaml 可以起多套，每套用自己的 env 文件和 compose 项目名，例如
+#   docker compose -p goldcage-work --env-file instances/work/.env up -d
+# 每套的端口（DESKTOP_PORT）、数据卷（DATA_VOLUME）、主机名（BOX_HOSTNAME）、代理配置（SINGBOX_CONFIG）各不相同。
+# mac/new-instance.command 会自动生成这些配置。
+# 编排版本标识：7z9yIG4cDCuBHGr8dIEWLExu
+
+name: goldcage
+
+services:
+  # 透明代理网关：通过 TUN 将桌面外网连接转发到上游 SOCKS5 代理。
+  # 端口和不进入 TUN 的网段（route_exclude_address）在 proxy/sing-box.json 中配置。
+  # desktop 容器本身仍无 NET_ADMIN / SYS_ADMIN / SYS_TIME 权限。
+  net:
+    build:
+      context: ./proxy/gateway
+    environment:
+      ALLOW_HOSTRUN_SSH: ${ALLOW_HOSTRUN_SSH:-0}
+      EXPECTED_EGRESS_IPV4: ${EXPECTED_EGRESS_IPV4:-}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/gateway", "health"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    # 每套各不相同、看起来像真实电脑的主机名；由启动脚本首次运行时随机生成写进 env 文件
+    hostname: ${BOX_HOSTNAME:?请在 env 文件里设置 BOX_HOSTNAME（mac/start.command 会自动生成）}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - ${SINGBOX_CONFIG:-./proxy/sing-box.json}:/etc/sing-box/config.json:ro
+      - ./proxy/resolv.conf:/etc/resolv.conf:ro
+    ports:
+      # 只绑定本机回环地址，局域网其他设备连不上这个桌面
+      - "127.0.0.1:${DESKTOP_PORT:-3000}:3000"
+    restart: unless-stopped
+
+  desktop:
+    build:
+      context: .
+      dockerfile: desktop/Dockerfile
+      # Linux 构建时也能解析指向宿主机 HTTP 代理的地址。
+      extra_hosts:
+        - "host.docker.internal:host-gateway"
+      args:
+        HTTP_PROXY: ${PROXY_URL:-}
+        HTTPS_PROXY: ${PROXY_URL:-}
+        http_proxy: ${PROXY_URL:-}
+        https_proxy: ${PROXY_URL:-}
+        NO_PROXY: localhost,127.0.0.1,::1
+        no_proxy: localhost,127.0.0.1,::1
+    image: ${DESKTOP_IMAGE:-goldcage-desktop:latest}
+    network_mode: "service:net"
+    depends_on:
+      net:
+        condition: service_healthy
+    # 禁止桌面发原始帧或设置 SO_MARK。即使 Docker 自行重启、跳过 Compose
+    # 依赖检查，也要等网关在防火墙生效后创建 tun0，才执行桌面原入口。
+    cap_drop: [NET_RAW]
+    # 基于 Docker 默认 seccomp，仅增加浏览器沙箱创建嵌套命名空间需要的调用。
+    security_opt:
+      - seccomp=./desktop/seccomp.json
+    entrypoint: ["/bin/sh", "-ec", "until [ -d /sys/class/net/tun0 ]; do sleep 1; done; exec /init"]
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      # 固定为美国洛杉矶时间、地区、语言，禁止变动
+      TZ: America/Los_Angeles
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+      LANGUAGE: en_US:en
+      # 运行期由 net 代理外网连接，不注入明文 HTTP_PROXY 环境变量
+      # 显示清晰度与 HiDPI 缩放（Mac Retina / 4K 屏用 BOX_SCALE=2 + SELKIES_USE_CSS_SCALING=false 获 1:1 物理像素锐利度；普通 1080p 屏改为 BOX_SCALE=1）
+      SELKIES_USE_CSS_SCALING: ${SELKIES_USE_CSS_SCALING:-false}
+      SELKIES_SCALING_DPI: "96"
+      GDK_SCALE: ${BOX_SCALE:-2}
+      QT_SCALE_FACTOR: ${BOX_SCALE:-2}
+      # 光标走独立通道；大窗口默认 4:2:0，给桌面合成留出 CPU。可在网页工具栏切回全彩。
+      SELKIES_USE_BROWSER_CURSORS: "true"
+      SELKIES_ENCODER: "h264enc,jpeg"
+      SELKIES_VIDEO_CRF: "20,5-50"
+      SELKIES_VIDEO_PAINTOVER_CRF: "12,5-50"
+      SELKIES_VIDEO_FULLCOLOR: "false"
+      SELKIES_JPEG_QUALITY: "92,1-100"
+      SELKIES_PAINT_OVER_JPEG_QUALITY: "100,1-100"
+      SELKIES_CPU_ENCODE_THREADING: "true"
+      SELKIES_FRAMERATE: "60,8-120"
+      SELKIES_MAC_CMD_AS_CTRL: "true"
+      # 浏览器标签页标题和"安装为 App"时的名字。容器里的进程也能读到它，所以默认用通用名字
+      TITLE: ${UI_TITLE:-Desktop}
+      # 硬件身份（DMI）、machine-id 不再通过环境变量传入：由 10-identity 首次启动时随机生成，存在数据卷里
+    # 不使用 privileged，不挂 docker.sock，不直通任何设备；
+    # 默认能力集里没有 SYS_ADMIN / NET_ADMIN。
+    shm_size: "2gb"
+    # DMI 硬件信息目录的伪造覆盖层在 compose.dmi.yaml 里：
+    # 启动脚本按需用 -f 加载，不改写用户的 compose.override.yaml。
+    volumes:
+      # 强制 DNS 走 1.1.1.1 / 8.8.8.8（被 sing-box tun0 劫持走远端 DoH，绕过 Docker 127.0.0.11）
+      - ./proxy/resolv.conf:/etc/resolv.conf:ro
+      # 用户数据（Chrome 资料、Claude 登录状态、Claude Code）。
+      # DATA_DIR 是真机路径时直接存在真机磁盘上；不设置时存在 Docker 虚拟磁盘的命名卷（DATA_VOLUME）里。
+      - ${DATA_DIR:-data}:/config
+      # 可选：宿主机工作目录与 skill 库映射（配合 box-hostrun-setup 自动换算到宿主机满血执行）。
+      # 未设置时使用本项目自己的占位卷。只有显式映射到相同目录才会共享文件。
+      - ${SKILLS_DIR:-scratch-skills}:/skills
+      - ${DESKTOP_DIR:-scratch-desktop}:/workspace/Desktop
+      - ${DOWNLOADS_DIR:-scratch-downloads}:/workspace/Downloads
+      - ${CODE_DIR:-scratch-code}:/workspace/code
+    mem_limit: ${MEM_LIMIT:-8g}
+    restart: unless-stopped
+
+volumes:
+  # 设为 external 保护关键数据（登录态、Chrome 资料、Claude Code、SSH 密钥、身份文件），
+  # 即使误执行 docker compose down -v 也不会被删除。首次手动部署前先创建：docker volume create <DATA_VOLUME>
+  # 卷名会出现在容器的挂载信息里，所以新安装用通用名字；旧安装没设 DATA_VOLUME 时沿用 claudebox-home。
+  data:
+    name: ${DATA_VOLUME:-desktop_config}
+    external: true
+  # 使用 Compose 项目名作为前缀，避免各实例写入同一组占位卷。
+  scratch-skills: {}
+  scratch-desktop: {}
+  scratch-downloads: {}
+  scratch-code: {}

@@ -1,0 +1,22 @@
+[package]
+name = "goldcage-agent"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "goldcage-agent"
+path = "src/main.rs"
+
+[dependencies]
+base64.workspace = true
+goldcage-protocol.workspace = true
+httparse.workspace = true
+libc.workspace = true
+percent-encoding.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

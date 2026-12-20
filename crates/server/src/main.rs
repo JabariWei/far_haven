@@ -1,0 +1,49 @@
+mod cli;
+mod compose;
+mod env_file;
+mod http;
+mod instance;
+
+use axum::http::StatusCode;
+use std::{env, path::Path as FsPath, sync::Arc};
+
+pub(crate) type Result<T> = std::result::Result<T, &'static str>;
+pub(crate) type Api<T> = std::result::Result<T, (StatusCode, &'static str)>;
+pub(crate) type App = Arc<http::Server>;
+
+#[tokio::main]
+async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(first) = args.first().map(String::as_str) {
+        if first == "--generate-token" {
+            println!("{}", http::token());
+            return Ok(());
+        }
+        if first != "serve" {
+            let code = cli::run(&args).await?;
+            std::process::exit(code);
+        }
+    }
+
+    for file in [
+        "compose.yaml",
+        "web/dist/index.html",
+        "proxy/sing-box.json.example",
+    ] {
+        if !FsPath::new(file).is_file() {
+            return Err(format!("缺少 {file}，请构建 Web 面板并从项目根目录启动").into());
+        }
+    }
+    let key = env::var("GOLDCAGE_TOKEN")
+        .map_err(|_| "请先设置 GOLDCAGE_TOKEN（用 --generate-token 创建）")?;
+    if !(32..=256).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("GOLDCAGE_TOKEN 需要 32–256 位可见 ASCII 字符".into());
+    }
+    let port: u16 = env::var("GOLDCAGE_PORT")
+        .unwrap_or_else(|_| "8787".into())
+        .parse()?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    println!("FarHaven（远栖） · http://{}", listener.local_addr()?);
+    axum::serve(listener, http::router(key)).await?;
+    Ok(())
+}
