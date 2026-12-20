@@ -2,10 +2,15 @@ import { h, type VNode, type VNodeChild } from 'vue'
 import MarkdownIt, { type Token } from 'markdown-it'
 import CodeBlock from './CodeBlock.vue'
 import DataBlock from './DataBlock.vue'
+import { commitStreamedText, splitMarkdownBlocks } from '../chat/stream-text-commit.ts'
 
 const MAX_SOURCE_LENGTH = 64 * 1024
 const MAX_TOKEN_COUNT = 3000
 const MAX_DATA_BLOCKS = 8
+const MAX_BLOCK_CACHE = 400
+const REF_DEF_RE = /^ {0,3}\[[^\]]+\]:\s+\S/m
+
+const blockVNodeCache = new Map<string, VNode>()
 
 const md = new MarkdownIt({
   html: false,
@@ -354,10 +359,19 @@ function renderBlocks(tokens: Token[], start: number, end: number, ctx: RenderCo
         const finalUnclosed = !ctx.streaming && !closed
         const canData = word === 'openui-lang' && !finalUnclosed && ctx.dataBlocks < MAX_DATA_BLOCKS
         if (canData) {
+          const dataIndex = ctx.dataBlocks
           ctx.dataBlocks += 1
-          out.push(h('div', { class: 'md-block' }, [h(DataBlock, { source: token.content, streaming })]))
+          out.push(
+            h('div', { key: `db-${dataIndex}-${i}`, class: 'md-block' }, [
+              h(DataBlock, { key: `data-${dataIndex}-${i}`, source: token.content, streaming })
+            ])
+          )
         } else {
-          out.push(h('div', { class: 'md-block' }, [h(CodeBlock, { code: token.content, language: word, streaming })]))
+          out.push(
+            h('div', { key: `cb-${i}`, class: 'md-block' }, [
+              h(CodeBlock, { key: `code-${i}-${word}`, code: token.content, language: word, streaming })
+            ])
+          )
         }
         i += 1
         break
@@ -410,4 +424,91 @@ export function renderMarkdown(source: string, streaming = false): VNode {
   } catch {
     return fallback('内容无法渲染，已按纯文本显示。')
   }
+}
+
+function getCachedBlock(block: string): VNode | null {
+  const hit = blockVNodeCache.get(block)
+  if (!hit) return null
+  // Refresh LRU order.
+  blockVNodeCache.delete(block)
+  blockVNodeCache.set(block, hit)
+  return hit
+}
+
+function setCachedBlock(block: string, node: VNode) {
+  if (block.length > 8192) return
+  if (blockVNodeCache.size >= MAX_BLOCK_CACHE) {
+    const oldest = blockVNodeCache.keys().next().value
+    if (oldest !== undefined) blockVNodeCache.delete(oldest)
+  }
+  blockVNodeCache.set(block, node)
+}
+
+function renderCommittedBlocks(source: string): VNode {
+  const blocks = splitMarkdownBlocks(source)
+  if (blocks.length === 0) return h('div', { class: 'md-content' })
+
+  const children: VNode[] = []
+  let dataBlocks = 0
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i]
+    const isData = block.includes('openui-lang')
+    if (isData) {
+      if (dataBlocks >= MAX_DATA_BLOCKS) {
+        children.push(
+          h('div', { key: `blk-${i}`, class: 'md-block-wrap' }, [
+            h('p', { class: 'md-plain-block' }, block)
+          ])
+        )
+        continue
+      }
+      dataBlocks += 1
+    }
+    let node = isData ? null : getCachedBlock(block)
+    if (!node) {
+      node = renderMarkdown(block, false)
+      if (!isData) setCachedBlock(block, node)
+    }
+    children.push(h('div', { key: `blk-${i}-${block.length}`, class: 'md-block-wrap' }, [node]))
+  }
+  return h('div', { class: 'md-content md-block-list' }, children)
+}
+
+const STREAM_FENCE_OPEN_RE = /^\s*(?:`{3,}|~{3,})[^\n]*$/
+
+/**
+ * Block-cached streaming Markdown renderer inspired by OpenChamber's
+ * streamTextCommit + AST block cache. Closed blocks are parsed once and reused
+ * verbatim; only the trailing uncommitted fragment renders as lightweight text.
+ */
+export function renderStreamedMarkdown(source: string, streaming = false): VNode {
+  const text = typeof source === 'string' ? source : ''
+  if (!text) return h('div', { class: 'md-content' })
+  if (text.length > MAX_SOURCE_LENGTH || REF_DEF_RE.test(text)) {
+    return renderMarkdown(text, streaming)
+  }
+  if (!streaming) {
+    return renderCommittedBlocks(text)
+  }
+
+  const committed = commitStreamedText(text)
+  const pending = text.slice(committed.length)
+  const children: VNodeChild[] = []
+  if (committed) {
+    children.push(renderCommittedBlocks(committed))
+  }
+  if (pending && pending.trim().length > 0) {
+    const looksLikeOpenFence = STREAM_FENCE_OPEN_RE.test(pending.split('\n')[0] ?? '')
+    children.push(
+      h(
+        'div',
+        {
+          key: 'stream-tail',
+          class: looksLikeOpenFence ? 'md-streaming-tail is-code' : 'md-streaming-tail'
+        },
+        [pending]
+      )
+    )
+  }
+  return h('div', { class: 'md-content md-streaming-wrap' }, children)
 }

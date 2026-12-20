@@ -1,6 +1,18 @@
 <script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { project, ProjectError } from './api'
 import CodeEditor from './CodeEditor.vue'
-import { useFilesPane } from './useFilesPane'
+import FileTreeItem, { type DirNodeState, type TreeEntry } from './FileTreeItem.vue'
+import {
+  errorMessage,
+  isValidEntryName,
+  joinPath,
+  normalizeWorkspacePath,
+  parentOf,
+  validateEntryName,
+  validateMoveTarget
+} from './paths'
+import { useEditorTabs } from './useEditorTabs'
 
 defineOptions({ name: 'FilesPane' })
 
@@ -13,401 +25,480 @@ const props = defineProps<{
 const emit = defineEmits<{
   git: [payload: string]
   preview: [payload: string]
+  'dirty-count': [count: number]
 }>()
 
-const {
-  isNarrow,
-  currentDir,
-  entries,
-  truncated,
-  listLoading,
-  listError,
-  notice,
-  openPath,
-  formOpen,
-  formMode,
-  formValue,
-  formTargetPath,
-  formError,
-  formBusy,
-  formInputRef,
-  discardOpen,
-  discardMessage,
-  discardConfirmText,
-  deleteState,
-  crumbs,
-  canCreate,
-  hasOpenFile,
-  listPaneHidden,
-  editorPaneHidden,
-  editorActive,
-  deleteBusy,
-  formTitle,
-  formLabel,
-  formPlaceholder,
-  formSubmitText,
-  formHint,
-  deleteTitle,
-  formatSize,
-  isOperable,
-  entryPath,
-  entryAriaLabel,
-  entryTitle,
-  navigateTo,
-  refreshDir,
-  goParent,
-  emitGit,
-  activateEntry,
-  onEditorDirty,
-  onEditorSaved,
-  onEditorPreview,
-  onEditorBack,
-  resolveDiscard,
-  onDiscardVisibility,
-  onDiscardClosed,
-  openCreateDialog,
-  openMoveDialog,
-  closeFormDialog,
-  onFormClosed,
-  focusFormInput,
-  onFormEnter,
-  submitForm,
-  startDelete,
-  retryDelete,
-  confirmDelete,
-  closeDeleteDialog,
-  onDeleteVisibility,
-  onDeleteClosed
-} = useFilesPane(props, emit)
+interface ListResponse {
+  ok: true
+  entries: Array<{ name: string; kind: 'dir' | 'file' | 'link' | 'other'; size: number }>
+  truncated: boolean
+}
+
+const IMAGE_PREVIEW_EXTS = new Set(['png', 'jpeg', 'jpg', 'webp'])
+const KIND_ORDER: Record<TreeEntry['kind'], number> = { dir: 0, file: 1, link: 2, other: 3 }
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+const NARROW_QUERY = '(max-width: 680px)'
+
+const nameRef = computed(() => props.name)
+const editor = useEditorTabs(nameRef)
+
+const dirMap = reactive<Record<string, DirNodeState>>({})
+const expanded = ref<Set<string>>(new Set())
+const filterQuery = ref('')
+const isNarrow = ref(false)
+const mobileView = ref<'tree' | 'editor'>('tree')
+const notice = ref('')
+
+// Dialog state for create / mkdir / rename
+const formOpen = ref(false)
+const formMode = ref<'file' | 'dir' | 'rename'>('file')
+const formBaseDir = ref('')
+const formTarget = ref<TreeEntry | null>(null)
+const formValue = ref('')
+const formError = ref('')
+const formBusy = ref(false)
+
+// Dialog state for delete
+const deleteState = reactive({
+  open: false,
+  loading: false,
+  deleting: false,
+  target: null as TreeEntry | null,
+  version: '',
+  error: ''
+})
+
+let lastOpenSeq = 0
+let mediaQuery: MediaQueryList | null = null
+
+const rootState = computed(() => dirMap[''])
+const dirtySet = computed(() => new Set(editor.dirtyPaths.value))
+
+watch(
+  () => editor.dirtyPaths.value.length,
+  (count) => emit('dirty-count', count),
+  { immediate: true }
+)
+
+const filteredRootEntries = computed(() => {
+  const list = rootState.value?.entries ?? []
+  const q = filterQuery.value.trim().toLowerCase()
+  if (!q) return list
+  return list.filter((item) => {
+    if (item.name.toLowerCase().includes(q)) return true
+    if (item.kind === 'dir') {
+      const sub = dirMap[item.path]
+      return Boolean(sub?.entries.some((e) => e.name.toLowerCase().includes(q) || e.path.toLowerCase().includes(q)))
+    }
+    return false
+  })
+})
+
+function isImagePath(path: string): boolean {
+  const base = path.slice(path.lastIndexOf('/') + 1)
+  const dot = base.lastIndexOf('.')
+  return dot > 0 && IMAGE_PREVIEW_EXTS.has(base.slice(dot + 1).toLowerCase())
+}
+
+function normalizeEntries(dir: string, raw: ListResponse['entries']): TreeEntry[] {
+  const out: TreeEntry[] = []
+  for (const item of raw ?? []) {
+    if (!item?.name) continue
+    let kind: TreeEntry['kind']
+    if (isValidEntryName(item.name) && (item.kind === 'dir' || item.kind === 'file')) {
+      kind = item.kind
+    } else if (item.kind === 'link') {
+      kind = 'link'
+    } else {
+      kind = 'other'
+    }
+    out.push({
+      name: item.name,
+      kind,
+      size: typeof item.size === 'number' && Number.isFinite(item.size) ? item.size : 0,
+      path: joinPath(dir, item.name)
+    })
+  }
+  out.sort((a, b) => {
+    const rank = KIND_ORDER[a.kind] - KIND_ORDER[b.kind]
+    return rank !== 0 ? rank : collator.compare(a.name, b.name)
+  })
+  return out
+}
+
+async function loadDir(dir: string, force = false) {
+  const target = props.name
+  if (!target) return
+  if (!force && dirMap[dir]?.loaded) return
+  if (!dirMap[dir]) {
+    dirMap[dir] = { loaded: false, loading: true, error: '', truncated: false, entries: [] }
+  } else {
+    dirMap[dir].loading = true
+    dirMap[dir].error = ''
+  }
+  try {
+    const res = await project<ListResponse>(target, { op: 'list', path: dir })
+    if (props.name !== target) return
+    dirMap[dir] = {
+      loaded: true,
+      loading: false,
+      error: '',
+      truncated: Boolean(res.truncated),
+      entries: normalizeEntries(dir, res.entries)
+    }
+  } catch (err) {
+    if (props.name !== target) return
+    dirMap[dir].loading = false
+    dirMap[dir].error = errorMessage(err, '无法读取目录')
+  }
+}
+
+async function toggleDir(dir: string) {
+  const next = new Set(expanded.value)
+  if (next.has(dir)) {
+    next.delete(dir)
+    expanded.value = next
+    return
+  }
+  next.add(dir)
+  expanded.value = next
+  await loadDir(dir, false)
+}
+
+async function expandToPath(relPath: string) {
+  const parts = relPath.split('/').filter(Boolean)
+  parts.pop()
+  if (parts.length === 0) return
+  const next = new Set(expanded.value)
+  let acc = ''
+  for (const part of parts) {
+    acc = acc ? `${acc}/${part}` : part
+    next.add(acc)
+    await loadDir(acc, false)
+  }
+  expanded.value = next
+}
+
+async function openFilePath(rawPath: string) {
+  const normalized = normalizeWorkspacePath(rawPath)
+  const rel = normalized.ok ? normalized.rel : rawPath
+  if (isImagePath(rel)) {
+    emit('preview', rel)
+    return
+  }
+  await expandToPath(rel)
+  await editor.openTab(rel)
+  if (isNarrow.value) mobileView.value = 'editor'
+}
+
+function collapseAll() {
+  expanded.value = new Set()
+}
+
+async function refreshAll() {
+  await loadDir('', true)
+  const dirs = Array.from(expanded.value)
+  await Promise.all(dirs.map((dir) => loadDir(dir, true)))
+}
+
+function openCreate(mode: 'file' | 'dir', dir = '') {
+  formMode.value = mode
+  formBaseDir.value = dir
+  formTarget.value = null
+  formValue.value = ''
+  formError.value = ''
+  formOpen.value = true
+}
+
+function openRename(entry: TreeEntry) {
+  formMode.value = 'rename'
+  formBaseDir.value = parentOf(entry.path)
+  formTarget.value = entry
+  formValue.value = entry.path
+  formError.value = ''
+  formOpen.value = true
+}
+
+async function submitForm() {
+  if (formBusy.value) return
+  formError.value = ''
+  const targetInstance = props.name
+  if (formMode.value === 'rename' && formTarget.value) {
+    const check = validateMoveTarget(
+      formTarget.value.path,
+      formTarget.value.kind === 'dir' ? 'dir' : 'file',
+      formValue.value
+    )
+    if (!check.ok) {
+      formError.value = check.error
+      return
+    }
+    formBusy.value = true
+    try {
+      await project(targetInstance, {
+        op: 'rename',
+        path: formTarget.value.path,
+        to: check.target
+      })
+      editor.onFileRenamed(formTarget.value.path, check.target)
+      formOpen.value = false
+      await loadDir(parentOf(formTarget.value.path), true)
+      await loadDir(parentOf(check.target), true)
+      notice.value = '已更新路径'
+    } catch (err) {
+      formError.value = errorMessage(err, '重命名/移动失败')
+    } finally {
+      formBusy.value = false
+    }
+    return
+  }
+
+  const check = validateEntryName(formValue.value)
+  if (!check.ok) {
+    formError.value = check.error
+    return
+  }
+  const dest = joinPath(formBaseDir.value, check.name)
+  formBusy.value = true
+  try {
+    await project(targetInstance, {
+      op: formMode.value === 'dir' ? 'mkdir' : 'create',
+      path: dest
+    })
+    formOpen.value = false
+    if (formBaseDir.value) {
+      const next = new Set(expanded.value)
+      next.add(formBaseDir.value)
+      expanded.value = next
+    }
+    await loadDir(formBaseDir.value, true)
+    if (formMode.value === 'file') {
+      await editor.openTab(dest)
+      if (isNarrow.value) mobileView.value = 'editor'
+    }
+  } catch (err) {
+    formError.value = errorMessage(err, formMode.value === 'dir' ? '新建目录失败' : '新建文件失败')
+  } finally {
+    formBusy.value = false
+  }
+}
+
+async function startDelete(entry: TreeEntry) {
+  deleteState.open = true
+  deleteState.target = entry
+  deleteState.version = ''
+  deleteState.error = ''
+  deleteState.deleting = false
+  if (entry.kind === 'dir') {
+    deleteState.loading = false
+    return
+  }
+  deleteState.loading = true
+  try {
+    const res = await project<{ ok: true; version: string }>(props.name, {
+      op: 'read',
+      path: entry.path
+    })
+    deleteState.version = typeof res.version === 'string' ? res.version : ''
+  } catch (err) {
+    if (err instanceof ProjectError && (err.code === 'binary' || err.code === 'limit')) {
+      deleteState.error = '该文件为二进制文件或超过 512 KiB，暂不支持在 Web 面板直接删除，请在终端中操作。'
+    } else {
+      deleteState.error = errorMessage(err, '无法校验文件版本，请重试。')
+    }
+  } finally {
+    deleteState.loading = false
+  }
+}
+
+async function confirmDelete() {
+  const entry = deleteState.target
+  if (!entry || deleteState.deleting || deleteState.loading || deleteState.error) return
+  deleteState.deleting = true
+  try {
+    await project(props.name, {
+      op: 'delete',
+      path: entry.path,
+      version: entry.kind === 'dir' ? '' : deleteState.version
+    })
+    editor.onFileDeleted(entry.path, entry.kind === 'dir' ? 'dir' : 'file')
+    deleteState.open = false
+    await loadDir(parentOf(entry.path), true)
+    notice.value = `已删除 ${entry.name}`
+  } catch (err) {
+    deleteState.error = errorMessage(err, '删除失败')
+  } finally {
+    deleteState.deleting = false
+  }
+}
+
+const formTitle = computed(() => {
+  if (formMode.value === 'file') return '新建文件'
+  if (formMode.value === 'dir') return '新建目录'
+  return '重命名或移动'
+})
+
+function syncMedia() {
+  isNarrow.value = Boolean(mediaQuery?.matches)
+}
+
+watch(
+  () => props.openFile,
+  (req) => {
+    if (!req || req.seq === lastOpenSeq) return
+    lastOpenSeq = req.seq
+    void openFilePath(req.path)
+  },
+  { immediate: true }
+)
+
+watch(
+  () => props.active,
+  (on) => {
+    if (on && !dirMap['']?.loaded && !dirMap['']?.loading) {
+      void loadDir('', false)
+    }
+  },
+  { immediate: true }
+)
+
+watch(
+  () => props.name,
+  () => {
+    for (const key of Object.keys(dirMap)) delete dirMap[key]
+    expanded.value = new Set()
+    notice.value = ''
+    if (props.active) void loadDir('', true)
+  }
+)
+
+onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    mediaQuery = window.matchMedia(NARROW_QUERY)
+    syncMedia()
+    mediaQuery.addEventListener('change', syncMedia)
+  }
+  if (props.active && !dirMap['']?.loaded) void loadDir('', false)
+})
+
+onBeforeUnmount(() => {
+  mediaQuery?.removeEventListener('change', syncMedia)
+})
 </script>
 
 <template>
-  <div class="files-pane art-card" :class="{ 'is-narrow': isNarrow }">
-    <aside class="list-pane" :class="{ 'pane-hidden': listPaneHidden }" aria-label="项目文件">
-      <div class="dir-bar">
-        <button
-          type="button"
-          class="icon-btn"
-          :disabled="currentDir === ''"
-          aria-label="返回父目录"
-          title="返回父目录"
-          @click="goParent"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 19V5" />
-            <path d="m5 12 7-7 7 7" />
-          </svg>
-        </button>
-
-        <nav class="crumbs" aria-label="当前目录">
-          <button
-            type="button"
-            class="crumb"
-            :class="{ 'is-current': currentDir === '' }"
-            :aria-current="currentDir === '' ? 'location' : undefined"
-            title="工作区根目录"
-            @click="navigateTo('')"
-          >工作区</button>
-          <template v-for="crumb in crumbs" :key="crumb.path">
-            <span class="crumb-sep" aria-hidden="true">/</span>
-            <button
-              type="button"
-              class="crumb"
-              :class="{ 'is-current': crumb.path === currentDir }"
-              :aria-current="crumb.path === currentDir ? 'location' : undefined"
-              :title="crumb.path"
-              @click="navigateTo(crumb.path)"
-            >{{ crumb.name }}</button>
-          </template>
-        </nav>
-
-        <button
-          type="button"
-          class="icon-btn"
-          :disabled="listLoading"
-          aria-label="刷新目录"
-          title="刷新目录"
-          @click="refreshDir"
-        >
-          <svg :class="{ spin: listLoading }" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-            <path d="M21 3v6h-6" />
-          </svg>
-        </button>
+  <div class="files-pane" :class="{ 'is-narrow': isNarrow }">
+    <aside
+      v-show="!isNarrow || mobileView === 'tree'"
+      class="tree-pane"
+      aria-label="项目文件树"
+    >
+      <div class="tree-head">
+        <span class="tree-title">文件</span>
+        <div class="tree-head-actions">
+          <button type="button" class="tree-icon-btn" title="新建文件" aria-label="新建文件" @click="openCreate('file', '')">
+            +F
+          </button>
+          <button type="button" class="tree-icon-btn" title="新建目录" aria-label="新建目录" @click="openCreate('dir', '')">
+            +D
+          </button>
+          <button type="button" class="tree-icon-btn" title="全部折叠" aria-label="全部折叠" @click="collapseAll">
+            ⊟
+          </button>
+          <button type="button" class="tree-icon-btn" title="打开 Git" aria-label="打开 Git" @click="emit('git', '')">
+            Git
+          </button>
+          <button type="button" class="tree-icon-btn" title="刷新文件树" aria-label="刷新文件树" @click="refreshAll">
+            ↻
+          </button>
+        </div>
       </div>
 
-      <div class="toolbar" role="toolbar" aria-label="目录操作">
-        <button type="button" class="tool-chip" :disabled="!canCreate" title="在当前目录新建文件" @click="openCreateDialog('file')">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-            <path d="M14 2v6h6" />
-            <path d="M12 18v-6" />
-            <path d="M9 15h6" />
-          </svg>
-          <span>新文件</span>
-        </button>
-        <button type="button" class="tool-chip" :disabled="!canCreate" title="在当前目录新建目录" @click="openCreateDialog('dir')">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-            <path d="M12 11v6" />
-            <path d="M9 14h6" />
-          </svg>
-          <span>新目录</span>
-        </button>
-        <button type="button" class="tool-chip tool-chip-git" title="在当前目录查看 Git" @click="emitGit">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="6" cy="18" r="3" />
-            <circle cx="18" cy="6" r="3" />
-            <path d="M6 15V3" />
-            <path d="M18 9a9 9 0 0 1-9 9" />
-          </svg>
-          <span>在此看 Git</span>
-        </button>
+      <div class="tree-filter">
+        <ElInput v-model="filterQuery" size="small" placeholder="筛选文件…" clearable aria-label="筛选文件" />
       </div>
 
-      <p v-if="notice" class="pane-message is-notice" role="status">
-        <span class="message-text">{{ notice }}</span>
-        <button type="button" class="message-close" aria-label="关闭提示" @click="notice = ''">×</button>
+      <p v-if="notice" class="tree-notice" role="status">
+        <span>{{ notice }}</span>
+        <button type="button" class="notice-close" aria-label="关闭提示" @click="notice = ''">×</button>
       </p>
-      <p v-if="truncated && !listError" class="pane-message is-warning">目录内容较多，仅显示部分条目。</p>
 
-      <div class="file-list" role="list" aria-label="目录内容">
-        <div v-if="listLoading && entries.length === 0" class="state-box" role="status">
-          <span class="spinner" aria-hidden="true"></span>
-          <span>正在加载目录…</span>
+      <div class="tree-scroll">
+        <p v-if="rootState?.loading && !rootState.entries.length" class="tree-state">正在加载目录…</p>
+        <div v-else-if="rootState?.error" class="tree-state is-error">
+          <p>{{ rootState.error }}</p>
+          <ElButton size="small" @click="loadDir('', true)">重试</ElButton>
         </div>
-
-        <div v-else-if="listError" class="state-box is-error" role="alert">
-          <p class="state-title">无法读取目录</p>
-          <p class="state-error">{{ listError }}</p>
-          <ElButton size="small" @click="refreshDir">重试</ElButton>
-        </div>
-
-        <div v-else-if="entries.length === 0" class="state-box is-empty">
-          <ElEmpty :image-size="120" description="此目录为空" />
-        </div>
-
-        <template v-else>
-          <div v-if="listLoading" class="list-status" role="status">
-            <span class="spinner is-small" aria-hidden="true"></span>
-            <span>正在刷新目录…</span>
-          </div>
-          <div
-            v-for="item in entries"
-            :key="item.name"
-            class="entry-row"
-            :class="{
-              'is-open': item.kind === 'file' && entryPath(item) === openPath,
-              'is-disabled': !isOperable(item)
-            }"
-            role="listitem"
-            :title="entryTitle(item)"
-          >
-            <button
-              type="button"
-              class="entry-main"
-              :disabled="!isOperable(item) || (item.kind === 'dir' && listLoading)"
-              :aria-label="entryAriaLabel(item)"
-              @click="activateEntry(item)"
-            >
-              <span class="entry-icon" :class="`is-${item.kind}`" aria-hidden="true">
-                <svg v-if="item.kind === 'dir'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-                </svg>
-                <svg v-else-if="item.kind === 'link'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M10 13a5 5 0 0 0 7.07 0l2-2a5 5 0 0 0-7.07-7.07l-1 1" />
-                  <path d="M14 11a5 5 0 0 0-7.07 0l-2 2a5 5 0 0 0 7.07 7.07l1-1" />
-                </svg>
-                <svg v-else-if="item.kind === 'other'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="9" />
-                  <path d="M8 12h8" />
-                </svg>
-                <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-                  <path d="M14 2v6h6" />
-                </svg>
-              </span>
-              <span class="entry-name">{{ item.name }}</span>
-              <span v-if="item.kind === 'link'" class="entry-tag">符号链接 · 不可操作</span>
-              <span v-else-if="item.kind === 'other'" class="entry-tag">特殊文件 · 不可操作</span>
-              <span v-else-if="item.kind === 'file'" class="entry-size">{{ formatSize(item.size) }}</span>
-            </button>
-
-            <div v-if="isOperable(item)" class="entry-actions">
-              <button
-                type="button"
-                class="row-btn"
-                :disabled="!canCreate"
-                :aria-label="`重命名或移动 ${item.name}`"
-                :title="`重命名或移动 ${item.name}`"
-                @click="openMoveDialog(item)"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 20h9" />
-                  <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                class="row-btn is-danger"
-                :disabled="!canCreate"
-                :aria-label="`删除 ${item.name}`"
-                :title="item.kind === 'dir' ? `删除空目录 ${item.name}` : `删除文件 ${item.name}`"
-                @click="startDelete(item)"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M3 6h18" />
-                  <path d="M8 6V4h8v2" />
-                  <path d="M19 6l-1 14H6L5 6" />
-                  <path d="M10 11v6" />
-                  <path d="M14 11v6" />
-                </svg>
-              </button>
-            </div>
-          </div>
-        </template>
+        <p v-else-if="rootState?.loaded && filteredRootEntries.length === 0" class="tree-state">暂无匹配文件</p>
+        <ul v-else class="tree-root" role="tree" aria-label="工作区文件">
+          <FileTreeItem
+            v-for="entry in filteredRootEntries"
+            :key="entry.path"
+            :entry="entry"
+            :depth="0"
+            :dir-map="dirMap"
+            :expanded="expanded"
+            :active-path="editor.activePath.value"
+            :dirty-paths="dirtySet"
+            :filter="filterQuery"
+            @toggle="toggleDir"
+            @open="openFilePath"
+            @new-file="openCreate('file', $event)"
+            @new-dir="openCreate('dir', $event)"
+            @rename="openRename"
+            @delete="startDelete"
+          />
+        </ul>
       </div>
     </aside>
 
-    <section class="editor-pane" :class="{ 'pane-hidden': editorPaneHidden }" aria-label="代码编辑器">
-      <template v-if="hasOpenFile">
-        <div class="editor-host">
-          <CodeEditor
-            :name="name"
-            :path="openPath"
-            :active="editorActive"
-            class="editor-component"
-            @dirty="onEditorDirty"
-            @saved="onEditorSaved"
-            @preview="onEditorPreview"
-            @back="onEditorBack"
-          />
+    <div v-show="!isNarrow || mobileView === 'editor'" class="editor-area">
+      <CodeEditor
+        :editor="editor"
+        :active="active && (!isNarrow || mobileView === 'editor')"
+        :show-back="isNarrow"
+        @preview="emit('preview', $event)"
+        @back="mobileView = 'tree'"
+      />
+    </div>
+
+    <ElDialog v-model="formOpen" :title="formTitle" width="440px" align-center append-to-body>
+      <label class="dialog-label" for="fh-file-form">
+        {{ formMode === 'rename' ? '新的工作区相对路径' : `名称（位于 ${formBaseDir || '/workspace/code'}）` }}
+      </label>
+      <ElInput
+        id="fh-file-form"
+        v-model="formValue"
+        :placeholder="formMode === 'rename' ? '例如 src/new-name.ts' : '输入名称'"
+        @keydown.enter.prevent="submitForm"
+      />
+      <p v-if="formError" class="dialog-error" role="alert">{{ formError }}</p>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <ElButton @click="formOpen = false">取消</ElButton>
+          <ElButton type="primary" :loading="formBusy" @click="submitForm">确定</ElButton>
         </div>
       </template>
+    </ElDialog>
 
-      <div v-else class="state-box is-empty editor-empty">
-        <ElEmpty :image-size="120" description="选择一个文件开始编辑" />
-        <p class="empty-hint">新建文件后会自动在此打开。</p>
-      </div>
-    </section>
-
-    <ElDialog
-      v-model="formOpen"
-      :title="formTitle"
-      width="520px"
-      align-center
-      append-to-body
-      class="files-dialog"
-      :close-on-click-modal="false"
-      :close-on-press-escape="!formBusy"
-      :show-close="!formBusy"
-      @opened="focusFormInput"
-      @closed="onFormClosed"
-    >
-      <div class="dialog-body">
-        <p v-if="formMode === 'move'" class="dialog-text">
-          当前路径：<code class="dialog-code">{{ formTargetPath }}</code>
-        </p>
-        <label class="dialog-label" for="files-form-input">{{ formLabel }}</label>
-        <ElInput
-          id="files-form-input"
-          ref="formInputRef"
-          v-model="formValue"
-          type="text"
-          autocomplete="off"
-          :placeholder="formPlaceholder"
-          :disabled="formBusy"
-          :aria-label="formLabel"
-          @input="formError = ''"
-          @keydown.enter="onFormEnter"
-        />
-        <p class="dialog-hint">{{ formHint }}</p>
-        <p v-if="formError" class="dialog-error" role="alert">{{ formError }}</p>
-      </div>
+    <ElDialog v-model="deleteState.open" title="删除确认" width="440px" align-center append-to-body>
+      <p v-if="deleteState.loading" class="dialog-copy">正在校验文件版本…</p>
+      <p v-else-if="deleteState.error" class="dialog-error" role="alert">{{ deleteState.error }}</p>
+      <p v-else class="dialog-copy">
+        确定删除「{{ deleteState.target?.path }}」吗？
+        <span v-if="deleteState.target?.kind === 'dir'">（目录须为空或由后端安全校验）</span>
+      </p>
       <template #footer>
-        <div class="dialog-footer">
-          <ElButton :disabled="formBusy" @click="closeFormDialog">取消</ElButton>
-          <ElButton type="primary" :loading="formBusy" :disabled="formBusy" @click="submitForm">
-            {{ formSubmitText }}
+        <div class="flex justify-end gap-2">
+          <ElButton @click="deleteState.open = false">取消</ElButton>
+          <ElButton
+            type="danger"
+            :loading="deleteState.deleting"
+            :disabled="deleteState.loading || Boolean(deleteState.error)"
+            @click="confirmDelete"
+          >
+            删除
           </ElButton>
-        </div>
-      </template>
-    </ElDialog>
-
-    <ElDialog
-      v-model="discardOpen"
-      title="放弃未保存的修改"
-      width="520px"
-      align-center
-      append-to-body
-      class="files-dialog"
-      :close-on-click-modal="false"
-      @update:model-value="onDiscardVisibility"
-      @closed="onDiscardClosed"
-    >
-      <div class="dialog-body">
-        <p class="dialog-text">{{ discardMessage }}</p>
-        <p class="dialog-hint">继续后，当前文件未保存的修改将丢失；选择“取消”可保留当前文件与修改。</p>
-      </div>
-      <template #footer>
-        <div class="dialog-footer">
-          <ElButton @click="resolveDiscard(false)">取消</ElButton>
-          <ElButton type="danger" @click="resolveDiscard(true)">{{ discardConfirmText }}</ElButton>
-        </div>
-      </template>
-    </ElDialog>
-
-    <ElDialog
-      :model-value="deleteState.open"
-      :title="deleteTitle"
-      width="520px"
-      align-center
-      append-to-body
-      class="files-dialog"
-      :close-on-click-modal="false"
-      :close-on-press-escape="!deleteBusy"
-      :show-close="!deleteBusy"
-      @update:model-value="onDeleteVisibility"
-      @closed="onDeleteClosed"
-    >
-      <div class="dialog-body">
-        <template v-if="deleteState.phase === 'loading'">
-          <p class="dialog-text">{{ deleteState.kind === 'dir' ? '正在确认目录为空…' : '正在读取文件版本…' }}</p>
-          <p class="dialog-hint">
-            {{ deleteState.kind === 'dir' ? '只会删除空目录，不会递归删除任何内容。' : '读取版本用于确认删除的是当前文件。' }}
-          </p>
-        </template>
-        <template v-else-if="deleteState.phase === 'error'">
-          <p class="dialog-text">无法删除「{{ deleteState.path }}」。</p>
-          <p class="dialog-error" role="alert">{{ deleteState.error }}</p>
-        </template>
-        <template v-else>
-          <p v-if="deleteState.kind === 'dir'" class="dialog-text">
-            确认删除空目录「{{ deleteState.path }}」吗？
-          </p>
-          <p v-else class="dialog-text">确认删除文件「{{ deleteState.path }}」吗？</p>
-          <p class="dialog-hint">
-            {{ deleteState.kind === 'dir'
-              ? '仅删除这一个空目录，不会递归删除任何内容、子目录或其他文件。'
-              : '仅删除这一个文件，不会删除其他文件或目录。' }}
-          </p>
-        </template>
-      </div>
-      <template #footer>
-        <div class="dialog-footer">
-          <template v-if="deleteState.phase === 'error'">
-            <ElButton @click="closeDeleteDialog">关闭</ElButton>
-            <ElButton type="primary" @click="retryDelete">重试</ElButton>
-          </template>
-          <template v-else>
-            <ElButton :disabled="deleteBusy" @click="closeDeleteDialog">取消</ElButton>
-            <ElButton
-              type="danger"
-              :loading="deleteState.phase === 'loading' || deleteState.phase === 'deleting'"
-              :disabled="deleteBusy || deleteState.phase === 'loading'"
-              @click="confirmDelete"
-            >确认删除</ElButton>
-          </template>
         </div>
       </template>
     </ElDialog>
@@ -415,586 +506,148 @@ const {
 </template>
 
 <style scoped>
-.files-pane.art-card {
+.files-pane {
   display: flex;
-  flex: 1 1 auto;
   width: 100%;
   height: 100%;
-  min-height: 0;
-  overflow: hidden;
-  box-sizing: border-box;
-  background: var(--default-box-color);
-  color: var(--art-gray-900);
-  font-size: 14px;
-  line-height: 1.5;
-}
-
-.list-pane {
-  display: flex;
-  flex: 0 0 264px;
-  flex-direction: column;
-  width: 264px;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  background: var(--default-box-color);
+}
+
+.tree-pane {
+  display: flex;
+  flex-direction: column;
+  width: 224px;
+  min-width: 180px;
+  flex-shrink: 0;
   border-right: 1px solid var(--art-card-border);
-  background: var(--default-box-color);
+  background: var(--art-gray-100);
 }
 
-.editor-pane {
-  display: flex;
-  flex: 1 1 0%;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  background: var(--default-bg-color);
-}
-
-.pane-hidden {
-  display: none;
-}
-
-.files-pane.is-narrow .list-pane,
-.files-pane.is-narrow .editor-pane {
-  flex: 1 1 0%;
+.files-pane.is-narrow .tree-pane {
   width: 100%;
   border-right: 0;
 }
 
-.dir-bar {
+.tree-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 4px;
-  flex-shrink: 0;
-  height: 48px;
-  padding: 0 8px;
+  height: 36px;
+  padding: 0 8px 0 12px;
   border-bottom: 1px solid var(--art-card-border);
 }
 
-.crumbs {
+.tree-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--art-gray-900);
+}
+
+.tree-head-actions {
   display: flex;
   align-items: center;
-  gap: 0;
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  white-space: nowrap;
-  scrollbar-width: none;
+  gap: 2px;
 }
 
-.crumbs::-webkit-scrollbar,
-.toolbar::-webkit-scrollbar {
-  display: none;
-}
-
-.crumb {
-  flex: 0 0 auto;
-  max-width: 128px;
-  height: 28px;
+.tree-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
   padding: 0 4px;
-  overflow: hidden;
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--art-gray-600);
-  font-size: 12px;
-  line-height: 28px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 0.2s, color 0.2s;
-}
-
-.crumb:hover {
-  background: var(--art-hover-color);
-  color: var(--art-gray-900);
-}
-
-.crumb.is-current {
-  color: var(--art-gray-900);
-  font-weight: 500;
-}
-
-.crumb-sep {
-  flex: 0 0 auto;
-  color: var(--art-gray-400);
-  font-size: 12px;
-}
-
-.icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
   color: var(--art-gray-700);
+  font-size: 10px;
   cursor: pointer;
-  transition: background-color 0.2s, color 0.2s;
 }
 
-.icon-btn:hover:not(:disabled) {
+.tree-icon-btn:hover {
   background: var(--art-hover-color);
   color: var(--art-gray-900);
 }
 
-.icon-btn:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
+.tree-filter {
+  padding: 8px 8px 4px;
 }
 
-.icon-btn:focus-visible,
-.crumb:focus-visible,
-.tool-chip:focus-visible,
-.entry-main:focus-visible,
-.row-btn:focus-visible,
-.message-close:focus-visible {
-  outline: 2px solid var(--theme-color);
-  outline-offset: 2px;
-}
-
-.spin {
-  animation: files-spin 1s linear infinite;
-}
-
-@keyframes files-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.toolbar {
+.tree-notice {
   display: flex;
   align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  padding: 8px;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--art-card-border);
-  scrollbar-width: none;
-}
-
-.tool-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  flex: 0 0 auto;
-  height: 32px;
-  padding: 0 8px;
-  border: 1px solid var(--default-border);
-  border-radius: 6px;
-  background: var(--default-box-color);
-  color: var(--art-gray-800);
-  font-size: 12px;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 0.2s, border-color 0.2s, color 0.2s;
-}
-
-.tool-chip:hover:not(:disabled) {
-  border-color: var(--art-gray-400);
-  background: var(--art-hover-color);
-  color: var(--art-gray-900);
-}
-
-.tool-chip:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
-.tool-chip-git {
-  color: var(--theme-color);
-}
-
-.tool-chip-git:hover:not(:disabled) {
-  border-color: var(--theme-color);
-  background: var(--art-active-color);
-  color: var(--theme-color);
-}
-
-.pane-message {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  flex-shrink: 0;
-  margin: 0;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--art-card-border);
-  background: var(--art-gray-100);
-  color: var(--art-gray-700);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.pane-message.is-warning {
-  color: var(--art-gray-800);
-}
-
-.message-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  word-break: break-word;
-}
-
-.message-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 0;
+  justify-content: space-between;
+  margin: 4px 8px;
+  padding: 4px 8px;
   border-radius: 4px;
+  background: color-mix(in srgb, var(--theme-color) 10%, transparent);
+  color: var(--theme-color);
+  font-size: 12px;
+}
+
+.notice-close {
+  border: 0;
   background: transparent;
-  color: var(--art-gray-600);
-  font-size: 16px;
-  line-height: 1;
+  color: inherit;
   cursor: pointer;
 }
 
-.message-close:hover {
-  background: var(--art-hover-color);
-  color: var(--art-gray-900);
-}
-
-.file-list {
-  flex: 1 1 auto;
+.tree-scroll {
+  flex: 1 1 0%;
   min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  overflow: auto;
   padding: 4px;
 }
 
-.list-status {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px 8px;
-  color: var(--art-gray-600);
-  font-size: 12px;
+.tree-root {
+  margin: 0;
+  padding: 0;
 }
 
-.spinner {
-  display: inline-block;
-  width: 20px;
-  height: 20px;
-  border: 2px solid var(--art-gray-300);
-  border-top-color: var(--theme-color);
-  border-radius: 50%;
-  animation: files-spin 0.8s linear infinite;
-}
-
-.spinner.is-small {
-  width: 12px;
-  height: 12px;
-}
-
-.state-box {
+.tree-state {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   gap: 8px;
-  min-height: 220px;
-  padding: 16px;
-  color: var(--art-gray-600);
-  font-size: 12px;
+  margin: 0;
+  padding: 24px 12px;
   text-align: center;
-}
-
-.state-box.is-empty {
-  min-height: 200px;
-  padding: 8px;
-}
-
-.state-box.is-error {
-  color: var(--art-gray-700);
-}
-
-.state-title {
-  margin: 0;
-  color: var(--art-gray-900);
-  font-size: 14px;
-  font-weight: 500;
-}
-
-.state-error {
-  margin: 0;
-  color: var(--art-gray-600);
-  word-break: break-word;
-}
-
-.entry-row {
-  display: flex;
-  align-items: center;
-  gap: 0;
-  min-height: 32px;
-  padding: 0;
-  border-radius: 6px;
-  transition: background-color 0.2s;
-}
-
-.entry-row:hover {
-  background: var(--art-hover-color);
-}
-
-.entry-row.is-open {
-  background: var(--art-el-active-color);
-}
-
-.entry-row.is-disabled:hover {
-  background: transparent;
-}
-
-.entry-main {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 32px;
-  padding: 0 4px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.entry-main:disabled {
-  cursor: not-allowed;
-}
-
-.entry-row.is-disabled .entry-main {
-  color: var(--art-gray-500);
-}
-
-.entry-row.is-open .entry-main {
-  color: var(--theme-color);
-  font-weight: 500;
-}
-
-.entry-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
-  color: var(--art-gray-600);
-}
-
-.entry-icon.is-dir,
-.entry-icon.is-file {
-  color: var(--theme-color);
-}
-
-.entry-icon.is-link,
-.entry-icon.is-other {
-  color: var(--art-gray-500);
-}
-
-.entry-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  font-size: 14px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.entry-size,
-.entry-tag {
-  flex: 0 0 auto;
-  color: var(--art-gray-600);
   font-size: 12px;
-  white-space: nowrap;
-}
-
-.entry-row.is-disabled .entry-tag {
   color: var(--art-gray-500);
 }
 
-.entry-actions {
-  display: flex;
-  align-items: center;
-  gap: 0;
-  flex: 0 0 auto;
-  opacity: 0;
-  transition: opacity 0.2s;
+.tree-state.is-error {
+  color: var(--art-danger);
 }
 
-.entry-row:hover .entry-actions,
-.entry-row:focus-within .entry-actions,
-.entry-row.is-open .entry-actions {
-  opacity: 1;
-}
-
-.files-pane.is-narrow .entry-actions {
-  opacity: 1;
-}
-
-.row-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--art-gray-600);
-  cursor: pointer;
-  transition: background-color 0.2s, color 0.2s;
-}
-
-.row-btn:hover:not(:disabled) {
-  background: var(--art-active-color);
-  color: var(--art-gray-900);
-}
-
-.row-btn.is-danger:hover:not(:disabled) {
-  color: var(--el-color-danger);
-}
-
-.row-btn:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
-}
-
-.files-pane.is-narrow .entry-main,
-.files-pane.is-narrow .entry-row {
-  min-height: 36px;
-  height: 36px;
-}
-
-.files-pane.is-narrow .row-btn {
-  width: 32px;
-  height: 32px;
-}
-
-.editor-host {
-  position: relative;
-  display: flex;
+.editor-area {
   flex: 1 1 0%;
-  flex-direction: column;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-}
-
-.editor-component {
-  flex: 1 1 auto;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-}
-
-.editor-empty {
-  flex: 1 1 auto;
-}
-
-.empty-hint {
-  margin: 0;
-  color: var(--art-gray-600);
-  font-size: 12px;
-}
-
-.dialog-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
 .dialog-label {
-  color: var(--art-gray-800);
+  display: block;
+  margin-bottom: 8px;
   font-size: 14px;
-}
-
-.dialog-text {
-  margin: 0;
-  color: var(--art-gray-900);
-  font-size: 14px;
-  line-height: 1.6;
-  word-break: break-word;
-}
-
-.dialog-code {
-  padding: 2px 4px;
-  border-radius: 4px;
-  background: var(--art-gray-200);
   color: var(--art-gray-800);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  word-break: break-all;
 }
 
-.dialog-hint {
+.dialog-copy {
   margin: 0;
-  color: var(--art-gray-600);
-  font-size: 12px;
-  line-height: 1.6;
-  word-break: break-word;
+  font-size: 14px;
+  color: var(--art-gray-800);
+  line-height: 22px;
 }
 
 .dialog-error {
-  margin: 0;
-  color: var(--el-color-danger);
+  margin: 8px 0 0;
+  color: var(--art-danger);
   font-size: 12px;
-  line-height: 1.6;
-  word-break: break-word;
-}
-
-.dialog-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.dialog-footer :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
-
-@media (hover: none) {
-  .entry-actions {
-    opacity: 1;
-  }
-}
-</style>
-
-<style>
-.files-dialog {
-  display: flex;
-  flex-direction: column;
-  max-width: calc(100vw - 32px);
-  max-height: calc(100dvh - 24px);
-}
-
-.files-dialog .el-dialog__header {
-  flex-shrink: 0;
-}
-
-.files-dialog .el-dialog__body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.files-dialog .el-dialog__footer {
-  flex-shrink: 0;
 }
 </style>

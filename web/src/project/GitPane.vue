@@ -34,6 +34,12 @@ const {
   diffError,
   acting,
   actionError,
+  batchBusy,
+  commitMessage,
+  committing,
+  commitError,
+  commitNotice,
+  commitUnsupported,
   statusLabel,
   statusGlyph,
   statusTone,
@@ -44,7 +50,10 @@ const {
   submitRoot,
   openRow,
   toggleStage,
-  toggleSelected
+  toggleSelected,
+  stageAll,
+  unstageAll,
+  submitCommit
 } = useGitPane(props, emit)
 </script>
 
@@ -126,6 +135,15 @@ const {
             <div class="group-head">
               <span>未暂存</span>
               <span class="count" :aria-label="`${rows.unstaged.length} 项未暂存`">{{ rows.unstaged.length }}</span>
+              <button
+                v-if="rows.unstaged.length > 0"
+                type="button"
+                class="mini-btn ml-auto"
+                :disabled="batchBusy || !!acting"
+                @click="stageAll"
+              >
+                {{ batchBusy ? '处理中' : '全部暂存' }}
+              </button>
             </div>
             <p v-if="!rows.unstaged.length" class="group-empty">没有未暂存的变更</p>
             <ul v-else class="change-list">
@@ -177,6 +195,15 @@ const {
             <div class="group-head">
               <span>已暂存</span>
               <span class="count" :aria-label="`${rows.staged.length} 项已暂存`">{{ rows.staged.length }}</span>
+              <button
+                v-if="rows.staged.length > 0"
+                type="button"
+                class="mini-btn ml-auto"
+                :disabled="batchBusy || !!acting"
+                @click="unstageAll"
+              >
+                {{ batchBusy ? '处理中' : '全部取消' }}
+              </button>
             </div>
             <p v-if="!rows.staged.length" class="group-empty">没有已暂存的变更</p>
             <ul v-else class="change-list">
@@ -228,6 +255,47 @@ const {
         <div v-else class="state-box">
           <span>暂无状态，点击刷新读取。</span>
         </div>
+
+        <form v-if="status" class="commit-box" @submit.prevent="submitCommit">
+          <div class="commit-head">
+            <span>提交变更</span>
+            <span class="count">{{ rows.staged.length }} 已暂存</span>
+          </div>
+          <ElInput
+            v-model="commitMessage"
+            type="textarea"
+            :rows="2"
+            placeholder="输入提交说明（Ctrl/Cmd+Enter 提交）"
+            aria-label="Git 提交说明"
+            @keydown.ctrl.enter.prevent="submitCommit"
+            @keydown.meta.enter.prevent="submitCommit"
+          />
+          <ElAlert
+            v-if="commitError"
+            :type="commitUnsupported ? 'warning' : 'error'"
+            :title="commitError"
+            :closable="false"
+            show-icon
+          />
+          <ElAlert
+            v-if="commitNotice"
+            type="success"
+            :title="commitNotice"
+            :closable="false"
+            show-icon
+          />
+          <div class="flex justify-end">
+            <ElButton
+              type="primary"
+              size="small"
+              native-type="submit"
+              :loading="committing"
+              :disabled="rows.staged.length === 0 || !commitMessage.trim() || committing"
+            >
+              提交
+            </ElButton>
+          </div>
+        </form>
       </section>
 
       <section v-show="wide || (selection && mobileDiff)" class="diff-side" aria-label="差异内容">
@@ -307,6 +375,24 @@ const {
   gap: 8px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--art-card-border);
+}
+
+.commit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--art-card-border);
+}
+
+.commit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--art-gray-800);
 }
 
 .head-row {

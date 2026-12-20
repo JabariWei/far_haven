@@ -13,6 +13,16 @@ export interface ToolSnapshot {
 export interface HistoryTool {
   name: string
   status: HistoryToolStatus
+  input?: string
+  output?: string
+}
+
+export interface UsageStats {
+  duration_ms?: number
+  input_tokens?: number
+  output_tokens?: number
+  cache_read_tokens?: number
+  cost_usd?: number
 }
 
 export interface SessionItem {
@@ -36,11 +46,12 @@ export interface ToolDecision {
 export type ErrorReason = 'unauthorized' | 'unavailable' | 'bad_request'
 
 export type ServerEvent =
-  | { type: 'history'; role: Role; text: string; tools?: HistoryTool[] }
+  | { type: 'history'; role: Role; text: string; tools?: HistoryTool[]; thinking?: string; usage?: UsageStats }
   | { type: 'ready'; busy: boolean }
   | { type: 'user'; text: string }
   | { type: 'delta'; text: string }
-  | { type: 'done' }
+  | { type: 'thinking'; text: string }
+  | { type: 'done'; usage?: UsageStats }
   | { type: 'error'; message: string; reason?: ErrorReason }
   | { type: 'reset' }
   | { type: 'busy' }
@@ -56,7 +67,32 @@ const ERROR_REASONS: ReadonlySet<string> = new Set(['unauthorized', 'unavailable
 const TOOL_ID_RE = /^[0-9a-f]{32}$/
 const SESSION_ID_RE = /^(?:main|[0-9a-f]{32})$/
 const MAX_HISTORY_TOOLS = 32
+const MAX_HISTORY_THINKING_BYTES = 12 * 1024
+const MAX_HISTORY_TOOL_INPUT_BYTES = 4 * 1024
+const MAX_HISTORY_TOOL_OUTPUT_BYTES = 4 * 1024
 const MAX_SESSIONS = 24
+const usageEncoder = new TextEncoder()
+
+function parseUsage(value: unknown): UsageStats | null {
+  const record = asRecord(value)
+  if (!record) return null
+  const keys = Object.keys(record)
+  if (keys.length === 0) return null
+  const out: UsageStats = {}
+  for (const key of keys) {
+    const v = record[key]
+    if (key === 'duration_ms' || key === 'input_tokens' || key === 'output_tokens' || key === 'cache_read_tokens') {
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) return null
+      out[key] = v
+    } else if (key === 'cost_usd') {
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return null
+      out.cost_usd = v
+    } else {
+      return null
+    }
+  }
+  return out
+}
 
 export function isToolId(value: unknown): value is string {
   return typeof value === 'string' && TOOL_ID_RE.test(value)
@@ -80,10 +116,25 @@ function parseHistoryTools(value: unknown): HistoryTool[] | undefined {
   for (const item of value) {
     if (tools.length >= MAX_HISTORY_TOOLS) break
     const record = asRecord(item)
-    if (!record || !hasOnlyKeys(record, ['name', 'status'])) continue
+    if (!record || !hasOnlyKeys(record, ['name', 'status', 'input', 'output'])) continue
     if (typeof record.name !== 'string' || !HISTORY_TOOL_NAMES.has(record.name)) continue
     if (typeof record.status !== 'string' || !HISTORY_TOOL_STATUSES.has(record.status)) continue
-    tools.push({ name: record.name, status: record.status as HistoryToolStatus })
+    if (
+      record.input !== undefined &&
+      (typeof record.input !== 'string' || usageEncoder.encode(record.input).byteLength > MAX_HISTORY_TOOL_INPUT_BYTES)
+    ) {
+      continue
+    }
+    if (
+      record.output !== undefined &&
+      (typeof record.output !== 'string' || usageEncoder.encode(record.output).byteLength > MAX_HISTORY_TOOL_OUTPUT_BYTES)
+    ) {
+      continue
+    }
+    const entry: HistoryTool = { name: record.name, status: record.status as HistoryToolStatus }
+    if (typeof record.input === 'string') entry.input = record.input
+    if (typeof record.output === 'string') entry.output = record.output
+    tools.push(entry)
   }
   return tools.length ? tools : undefined
 }
@@ -132,13 +183,35 @@ export function parseServerEvent(raw: unknown): ServerEvent | null {
 
   switch (frame.type) {
     case 'history': {
-      if (!hasOnlyKeys(frame, ['type', 'role', 'text', 'tools'])) return null
       if ((frame.role !== 'user' && frame.role !== 'assistant') || typeof frame.text !== 'string') return null
+      if (frame.role === 'user') {
+        if (!hasOnlyKeys(frame, ['type', 'role', 'text'])) return null
+        return { type: 'history', role: 'user', text: frame.text }
+      }
+      if (!hasOnlyKeys(frame, ['type', 'role', 'text', 'tools', 'thinking', 'usage'])) return null
       if (frame.tools !== undefined && !Array.isArray(frame.tools)) return null
+      let thinking: string | undefined
+      if (frame.thinking !== undefined) {
+        if (typeof frame.thinking !== 'string' || usageEncoder.encode(frame.thinking).byteLength > MAX_HISTORY_THINKING_BYTES) {
+          return null
+        }
+        thinking = frame.thinking
+      }
+      let usage: UsageStats | undefined
+      if (frame.usage !== undefined) {
+        const parsedUsage = parseUsage(frame.usage)
+        if (!parsedUsage) return null
+        usage = parsedUsage
+      }
       const tools = parseHistoryTools(frame.tools)
-      return tools
-        ? { type: 'history', role: frame.role, text: frame.text, tools }
-        : { type: 'history', role: frame.role, text: frame.text }
+      return {
+        type: 'history',
+        role: 'assistant',
+        text: frame.text,
+        ...(tools ? { tools } : {}),
+        ...(thinking !== undefined ? { thinking } : {}),
+        ...(usage ? { usage } : {})
+      }
     }
     case 'ready':
       if (!hasOnlyKeys(frame, ['type', 'busy']) || typeof frame.busy !== 'boolean') return null
@@ -149,8 +222,15 @@ export function parseServerEvent(raw: unknown): ServerEvent | null {
     case 'delta':
       if (!hasOnlyKeys(frame, ['type', 'text']) || typeof frame.text !== 'string') return null
       return { type: 'delta', text: frame.text }
-    case 'done':
-      return hasOnlyKeys(frame, ['type']) ? { type: 'done' } : null
+    case 'thinking':
+      if (!hasOnlyKeys(frame, ['type', 'text']) || typeof frame.text !== 'string') return null
+      return { type: 'thinking', text: frame.text }
+    case 'done': {
+      if (hasOnlyKeys(frame, ['type'])) return { type: 'done' }
+      if (!hasOnlyKeys(frame, ['type', 'usage'])) return null
+      const usage = parseUsage(frame.usage)
+      return usage ? { type: 'done', usage } : null
+    }
     case 'reset':
       return hasOnlyKeys(frame, ['type']) ? { type: 'reset' } : null
     case 'busy':
@@ -219,8 +299,13 @@ export function parseToolDecision(raw: unknown): ToolDecision | null {
   return { id: decision.id, allow: decision.allow }
 }
 
-export function sendPayload(text: string, tools: boolean): { type: 'send'; text: string; tools?: true } {
-  return tools ? { type: 'send', text, tools: true } : { type: 'send', text }
+export function sendPayload(
+  text: string,
+  tools: boolean,
+  autoRead = false
+): { type: 'send'; text: string; tools?: true; auto_read?: true } {
+  if (!tools) return { type: 'send', text }
+  return autoRead ? { type: 'send', text, tools: true, auto_read: true } : { type: 'send', text, tools: true }
 }
 
 export function decisionPayload(id: string, allow: boolean): { type: 'decision'; id: string; allow: boolean } {

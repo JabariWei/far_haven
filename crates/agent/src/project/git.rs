@@ -1,5 +1,5 @@
 use crate::{fs_safe, project::err};
-use goldcage_protocol::path::valid_relative;
+use goldcage_protocol::{MAX_COMMIT_MESSAGE_BYTES, path::valid_relative};
 use serde_json::{Value, json};
 use std::io::Read;
 use std::os::unix::io::{AsRawFd, OwnedFd};
@@ -45,6 +45,8 @@ struct Repo {
     root_fd: OwnedFd,
     root_abs: PathBuf,
     has_filters: bool,
+    has_user_name: bool,
+    has_user_email: bool,
 }
 
 impl Repo {
@@ -68,8 +70,13 @@ impl Repo {
             root_fd,
             root_abs,
             has_filters: false,
+            has_user_name: false,
+            has_user_email: false,
         };
-        repo.has_filters = load_and_validate_config(&repo)?;
+        let cfg = load_and_validate_config(&repo)?;
+        repo.has_filters = cfg.has_filters;
+        repo.has_user_name = cfg.has_user_name;
+        repo.has_user_email = cfg.has_user_email;
         verify_git_root(&repo)?;
         Ok(repo)
     }
@@ -298,7 +305,13 @@ fn run_git(repo: &Repo, args: &[&str], max_stdout: usize, truncate: bool) -> Res
     })
 }
 
-fn load_and_validate_config(repo: &Repo) -> Result<bool, Value> {
+struct RepoConfig {
+    has_filters: bool,
+    has_user_name: bool,
+    has_user_email: bool,
+}
+
+fn load_and_validate_config(repo: &Repo) -> Result<RepoConfig, Value> {
     let out = run_git(
         repo,
         &["config", "--file", ".git/config", "--no-includes", "--null", "--list"],
@@ -309,6 +322,8 @@ fn load_and_validate_config(repo: &Repo) -> Result<bool, Value> {
         return Err(err("unsupported", "无法读取仓库配置"));
     }
     let mut has_filters = false;
+    let mut has_user_name = false;
+    let mut has_user_email = false;
     for item in out.stdout.split(|b| *b == 0) {
         if item.is_empty() {
             continue;
@@ -325,6 +340,12 @@ fn load_and_validate_config(repo: &Repo) -> Result<bool, Value> {
         if key == "core.bare" && matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes") {
             return Err(err("unsupported", "不支持裸仓库"));
         }
+        if key == "user.name" && !v.trim().is_empty() {
+            has_user_name = true;
+        }
+        if key == "user.email" && !v.trim().is_empty() {
+            has_user_email = true;
+        }
         if key.starts_with("filter.")
             && (key.ends_with(".clean") || key.ends_with(".smudge") || key.ends_with(".process"))
             && !v.trim().is_empty()
@@ -332,7 +353,11 @@ fn load_and_validate_config(repo: &Repo) -> Result<bool, Value> {
             has_filters = true;
         }
     }
-    Ok(has_filters)
+    Ok(RepoConfig {
+        has_filters,
+        has_user_name,
+        has_user_email,
+    })
 }
 
 fn verify_git_root(repo: &Repo) -> Result<(), Value> {
@@ -659,6 +684,62 @@ pub fn op_unstage(root: &str, path: &str) -> Value {
     match run_git(&repo, &args, 64 * 1024, true) {
         Ok(out) if out.code == 0 => json!({"ok": true}),
         Ok(out) => map_action_err(&out.stderr),
+        Err(v) => v,
+    }
+}
+
+pub fn op_commit(root: &str, message: &str) -> Value {
+    let repo = match Repo::open(root) {
+        Ok(r) => r,
+        Err(v) => return v,
+    };
+    if repo.has_filters {
+        return err("unsupported", "仓库配置了自定义 Git filter，已拒绝执行");
+    }
+    let trimmed = message.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_COMMIT_MESSAGE_BYTES
+        || trimmed.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+    {
+        return err("invalid_request", "提交说明无效");
+    }
+    let (entries, _) = match status_entries(&repo) {
+        Ok(v) => v,
+        Err(v) => return v,
+    };
+    if !entries.iter().any(|e| e.x != ' ' && e.x != '?') {
+        return err("conflict", "暂存区没有可提交的变更");
+    }
+    let mut args = vec!["-c", "commit.gpgsign=false"];
+    if !repo.has_user_name {
+        args.extend(["-c", "user.name=FarHaven"]);
+    }
+    if !repo.has_user_email {
+        args.extend(["-c", "user.email=farhaven@localhost"]);
+    }
+    args.extend(["commit", "--no-verify", "-m", trimmed]);
+    match run_git(&repo, &args, 64 * 1024, true) {
+        Ok(out) if out.code == 0 => {
+            let commit = run_git(&repo, &["rev-parse", "--short", "HEAD"], 128, false)
+                .ok()
+                .filter(|o| o.code == 0)
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty());
+            if let Some(hash) = commit {
+                json!({"ok": true, "commit": hash})
+            } else {
+                json!({"ok": true})
+            }
+        }
+        Ok(out) => {
+            let lower = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+            let stdout_lower = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            if lower.contains("nothing to commit") || stdout_lower.contains("nothing to commit") {
+                err("conflict", "暂存区没有可提交的变更")
+            } else {
+                map_action_err(&out.stderr)
+            }
+        }
         Err(v) => v,
     }
 }

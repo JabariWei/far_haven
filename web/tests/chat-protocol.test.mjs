@@ -253,3 +253,53 @@ test('malformed tokens are rejected across tool, session and menu frames', () =>
     assert.equal(parseMenuCommand({ type: 'delete', id: bad }), null, `delete ${JSON.stringify(bad)}`)
   }
 })
+
+test('stage 2 supports auto_read send, thinking events, usage, and rich history', () => {
+  assert.deepEqual(sendPayload('hi', true, true), {
+    type: 'send',
+    text: 'hi',
+    tools: true,
+    auto_read: true
+  })
+  assert.deepEqual(sendPayload('hi', false, true), {
+    type: 'send',
+    text: 'hi'
+  })
+
+  assert.deepEqual(parseServerEvent({ type: 'thinking', text: '分析中' }), {
+    type: 'thinking',
+    text: '分析中'
+  })
+  assert.equal(parseServerEvent({ type: 'thinking', text: 'x', extra: 1 }), null)
+
+  const usage = { duration_ms: 1234, input_tokens: 100, output_tokens: 50, cache_read_tokens: 20, cost_usd: 0.015 }
+  assert.deepEqual(parseServerEvent({ type: 'done', usage }), { type: 'done', usage })
+  assert.equal(parseServerEvent({ type: 'done', usage: {} }), null)
+  assert.equal(parseServerEvent({ type: 'done', usage: { cost_usd: -0.1 } }), null)
+
+  const rich = parseServerEvent({
+    type: 'history',
+    role: 'assistant',
+    text: 'First\n\nSecond',
+    thinking: '先读取文件',
+    usage,
+    tools: [
+      { name: 'Read', status: 'success', input: '{"file_path":"a.ts"}', output: 'ok' },
+      { name: 'Bash', status: 'denied' }
+    ]
+  })
+  assert.equal(rich?.type, 'history')
+  if (rich?.type === 'history') {
+    assert.equal(rich.thinking, '先读取文件')
+    assert.deepEqual(rich.usage, usage)
+    assert.deepEqual(rich.tools, [
+      { name: 'Read', status: 'success', input: '{"file_path":"a.ts"}', output: 'ok' },
+      { name: 'Bash', status: 'denied' }
+    ])
+  }
+
+  assert.equal(
+    parseServerEvent({ type: 'history', role: 'user', text: 'hi', thinking: 'nope' }),
+    null
+  )
+})

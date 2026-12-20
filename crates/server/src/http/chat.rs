@@ -26,6 +26,8 @@ enum ClientFrame {
         text: String,
         #[serde(default, deserialize_with = "present_bool")]
         tools: Option<bool>,
+        #[serde(default, deserialize_with = "present_bool")]
+        auto_read: Option<bool>,
     },
     Cancel {},
     Reset {},
@@ -74,7 +76,15 @@ impl WsProtocol for ChatProto {
     fn parse_client_line(&self, text: &str) -> Result<String, &'static str> {
         let frame: ClientFrame = serde_json::from_str(text).map_err(|_| "消息格式无效")?;
         let raw = match frame {
-            ClientFrame::Send { text, tools } => ChatCommand::Send { text, tools },
+            ClientFrame::Send {
+                text,
+                tools,
+                auto_read,
+            } => ChatCommand::Send {
+                text,
+                tools,
+                auto_read,
+            },
             ClientFrame::Cancel {} => ChatCommand::Cancel,
             ClientFrame::Reset {} => ChatCommand::Reset,
             ClientFrame::Decision { id, allow } => ChatCommand::Decision { id, allow },

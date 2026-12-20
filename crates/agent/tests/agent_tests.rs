@@ -448,3 +448,217 @@ fn pty_agent_runs_shell_replays_history_takes_over_and_terminates() {
     let _ = t1.join();
     let _ = t2.join();
 }
+
+#[test]
+fn project_git_commit_validates_and_commits_with_fallback_identity() {
+    if Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").current_dir(root).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    git(&["init", "-b", "main"]);
+    std::fs::write(root.join("note.txt"), "hello\n").unwrap();
+
+    // Nothing staged -> conflict
+    let empty = call_project(root, json!({"op": "git_commit", "root": "", "message": "init"}));
+    assert_eq!(empty["ok"], false);
+    assert_eq!(empty["code"], "conflict");
+
+    // Stage and commit without local user.name/user.email using fallback identity & leading dash message
+    assert_eq!(call_project(root, json!({"op": "git_stage", "root": "", "path": "note.txt"}))["ok"], true);
+    let committed = call_project(
+        root,
+        json!({"op": "git_commit", "root": "", "message": "-feat: 初始化仓库\n\n支持中文提交说明"}),
+    );
+    assert_eq!(committed["ok"], true, "{committed}");
+    let hash = committed["commit"].as_str().unwrap_or("");
+    assert!(!hash.is_empty());
+
+    let log = git(&["log", "-1", "--format=%an|%ae|%B"]);
+    assert!(log.starts_with("FarHaven|farhaven@localhost|-feat: 初始化仓库"), "{log}");
+
+    let status = call_project(root, json!({"op": "git_status", "root": ""}));
+    assert_eq!(status["entries"].as_array().unwrap().len(), 0);
+
+    // Custom filter blocks commit
+    std::fs::write(root.join("note.txt"), "hello\nworld\n").unwrap();
+    assert_eq!(call_project(root, json!({"op": "git_stage", "root": "", "path": "note.txt"}))["ok"], true);
+    git(&["config", "filter.evil.clean", "/bin/sh -c 'exit 1'"]);
+    let blocked = call_project(root, json!({"op": "git_commit", "root": "", "message": "blocked"}));
+    assert_eq!(blocked["ok"], false);
+    assert_eq!(blocked["code"], "unsupported");
+}
+
+#[test]
+fn chat_agent_streams_thinking_auto_read_rich_history_and_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mock_cli = root.join("claude");
+    std::fs::write(
+        &mock_cli,
+        r#"#!/bin/sh
+case "$*" in
+  *permission-prompt-tool*)
+    read -r user_msg
+    printf '%s\n' '{"type":"system","subtype":"init","session_id":"cli-s2-1"}'
+    printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"先读取文件"}}}'
+    printf '%s\n' '{"type":"control_request","request_id":"req-read","request":{"subtype":"can_use_tool","tool_name":"Read","toolUseID":"tu-read","input":{"file_path":"README.md"}}}'
+    read -r resp_read
+    case "$resp_read" in
+      *'"behavior":"allow"'*)
+        printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-read","content":"readme content","is_error":false}]}}'
+        ;;
+      *)
+        printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-read","content":"unexpected deny","is_error":true}]}}'
+        ;;
+    esac
+    printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"先读取文件"},{"type":"text","text":"First step."}]}}'
+    printf '%s\n' '{"type":"control_request","request_id":"req-bash","request":{"subtype":"can_use_tool","tool_name":"Bash","toolUseID":"tu-bash","input":{"command":"echo ok"}}}'
+    read -r resp_bash
+    case "$resp_bash" in
+      *'"behavior":"allow"'*)
+        printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-bash","content":"ok","is_error":false}]}}'
+        ;;
+      *)
+        printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-bash","content":"denied","is_error":true}]}}'
+        ;;
+    esac
+    printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"Second step."}]}}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"First step.Second step.","duration_ms":1234,"total_cost_usd":0.015,"usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":20},"session_id":"cli-s2-1"}'
+    ;;
+  *)
+    cat >/dev/null
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"noop","session_id":"cli-s2-0"}'
+    ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&mock_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut child = Command::new(agent_bin())
+        .arg("chat")
+        .env("FARHAVEN_CHAT_ROOT", root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+
+    let read_ev = |r: &mut BufReader<_>| -> Value {
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+
+    assert_eq!(read_ev(&mut reader)["type"], "ready");
+    writeln!(
+        stdin,
+        "{}",
+        json!({"type": "send", "text": "inspect", "tools": true, "auto_read": true})
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+
+    let mut saw_thinking = false;
+    let mut saw_read_running_without_pending = false;
+    let mut saw_read_success = false;
+    let mut saw_bash_pending = false;
+    let mut saw_bash_success = false;
+    let done_usage: Option<Value>;
+
+    loop {
+        let ev = read_ev(&mut reader);
+        match ev["type"].as_str().unwrap_or("") {
+            "thinking" => {
+                if ev["text"] == "先读取文件" {
+                    saw_thinking = true;
+                }
+            }
+            "tool" => {
+                let name = ev["name"].as_str().unwrap_or("");
+                let status = ev["status"].as_str().unwrap_or("");
+                if name == "Read" && status == "pending" {
+                    panic!("Read should be auto-approved when auto_read is true");
+                }
+                if name == "Read" && status == "running" {
+                    saw_read_running_without_pending = true;
+                }
+                if name == "Read" && status == "success" {
+                    assert_eq!(ev["output"], "readme content");
+                    saw_read_success = true;
+                }
+                if name == "Bash" && status == "pending" {
+                    saw_bash_pending = true;
+                    let id = ev["id"].as_str().unwrap().to_string();
+                    writeln!(stdin, "{}", json!({"type": "decision", "id": id, "allow": true}))
+                        .unwrap();
+                    stdin.flush().unwrap();
+                }
+                if name == "Bash" && status == "success" {
+                    saw_bash_success = true;
+                }
+            }
+            "done" => {
+                done_usage = ev.get("usage").cloned();
+                break;
+            }
+            "error" => panic!("unexpected error: {ev}"),
+            _ => {}
+        }
+    }
+
+    assert!(saw_thinking);
+    assert!(saw_read_running_without_pending);
+    assert!(saw_read_success);
+    assert!(saw_bash_pending);
+    assert!(saw_bash_success);
+    let usage = done_usage.expect("done should include usage");
+    assert_eq!(usage["duration_ms"], 1234);
+    assert_eq!(usage["input_tokens"], 100);
+    assert_eq!(usage["output_tokens"], 50);
+    assert_eq!(usage["cache_read_tokens"], 20);
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+
+    // Restart agent and verify rich structured history replay.
+    let mut c2 = Command::new(agent_bin())
+        .arg("chat")
+        .env("FARHAVEN_CHAT_ROOT", root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let in2 = c2.stdin.take().unwrap();
+    let mut r2 = BufReader::new(c2.stdout.take().unwrap());
+    let mut replayed_assistant: Option<Value> = None;
+    loop {
+        let ev = read_ev(&mut r2);
+        if ev["type"] == "history" && ev["role"] == "assistant" {
+            replayed_assistant = Some(ev);
+        } else if ev["type"] == "ready" {
+            break;
+        }
+    }
+    drop(in2);
+    assert!(c2.wait().unwrap().success());
+
+    let hist = replayed_assistant.expect("should replay assistant history");
+    assert_eq!(hist["text"], "First step.\n\nSecond step.");
+    assert_eq!(hist["thinking"], "先读取文件");
+    assert_eq!(hist["usage"]["duration_ms"], 1234);
+    let tools = hist["tools"].as_array().expect("rich history tools");
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0]["name"], "Read");
+    assert_eq!(tools[0]["output"], "readme content");
+    assert!(tools[0]["input"].as_str().unwrap().contains("README.md"));
+    assert_eq!(tools[1]["name"], "Bash");
+    assert_eq!(tools[1]["status"], "success");
+}

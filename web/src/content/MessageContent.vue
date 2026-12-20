@@ -1,8 +1,8 @@
 <script lang="ts">
 import { defineComponent, h, onUnmounted, ref, watch, type VNode } from 'vue'
-import { renderMarkdown } from './markdown'
+import { renderStreamedMarkdown } from './markdown'
 
-const THROTTLE_MS = 80
+const THROTTLE_MS = 50
 
 export default defineComponent({
   name: 'MessageContent',
@@ -23,7 +23,7 @@ export default defineComponent({
     }
     const renderNow = () => {
       clearTimer()
-      view.value = renderMarkdown(props.source, props.streaming)
+      view.value = renderStreamedMarkdown(props.source, props.streaming)
       lastRender = Date.now()
     }
     const schedule = () => {
@@ -39,7 +39,7 @@ export default defineComponent({
       if (timer !== null) return
       timer = window.setTimeout(() => {
         timer = null
-        view.value = renderMarkdown(props.source, props.streaming)
+        view.value = renderStreamedMarkdown(props.source, props.streaming)
         lastRender = Date.now()
       }, wait)
     }
@@ -100,4 +100,39 @@ export default defineComponent({
 .md-body .md-plain-block { white-space: pre-wrap; }
 .md-body .md-fallback-note { margin: 0 0 8px; color: var(--art-gray-600); font-size: 12px; line-height: 20px; }
 .md-body .md-fallback-text { color: var(--art-gray-800); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.md-body .md-block-list > .md-block-wrap + .md-block-wrap { margin-top: 12px; }
+.md-body .md-streaming-tail {
+  margin-top: 12px;
+  color: var(--art-gray-800);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.md-body .md-streaming-tail.is-code {
+  padding: 12px;
+  border: 1px solid var(--art-card-border);
+  border-radius: 8px;
+  background: var(--art-gray-100);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.92em;
+  line-height: 20px;
+}
+.md-body .md-streaming-tail::after {
+  display: inline-block;
+  width: 6px;
+  height: 14px;
+  margin-left: 2px;
+  vertical-align: -2px;
+  border-radius: 4px;
+  background: var(--theme-color);
+  content: '';
+  animation: md-caret-blink 1s ease-in-out infinite;
+}
+@keyframes md-caret-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .md-body .md-streaming-tail::after { animation: none; }
+}
 </style>

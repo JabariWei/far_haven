@@ -53,3 +53,19 @@ export function buildGitRequest(
   if (op === 'git_stage' || op === 'git_unstage') return { op, root: rootRel, path }
   return null
 }
+
+export const MAX_COMMIT_MESSAGE_BYTES = 4096
+const COMMIT_CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/
+const commitEncoder = new TextEncoder()
+
+export function buildGitCommitRequest(
+  rootRel: unknown,
+  message: unknown
+): { op: 'git_commit'; root: string; message: string } | null {
+  if (!isValidGitRelative(rootRel, true)) return null
+  if (typeof message !== 'string') return null
+  const trimmed = message.trim()
+  if (!trimmed || COMMIT_CONTROL_RE.test(trimmed)) return null
+  if (commitEncoder.encode(trimmed).byteLength > MAX_COMMIT_MESSAGE_BYTES) return null
+  return { op: 'git_commit', root: rootRel, message: trimmed }
+}

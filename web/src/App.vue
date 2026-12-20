@@ -14,26 +14,32 @@ const key = ref('')
 const error = ref('')
 const pending = ref(false)
 const loggingOut = ref(false)
+const logoutConfirmOpen = ref(false)
+const isWorkbench = computed(() => route.name === 'workbench')
 watchEffect(() => {
   document.documentElement.classList.toggle('dark', dark.value)
   localStorage.setItem('theme', dark.value ? 'dark' : 'light')
 })
 
-async function logout() {
+async function executeLogout() {
   if (loggingOut.value) return
-  // 只拦截用户主动退出；401 触发的自动注销由 store.clear() 直接完成，不经过这里。
-  if (
-    hasUnsavedEditors() &&
-    !window.confirm('当前有未保存的草稿，退出登录将丢失这些修改。确定要退出登录吗？')
-  ) {
-    return
-  }
+  logoutConfirmOpen.value = false
   loggingOut.value = true
   try {
     await server.logout()
   } finally {
     loggingOut.value = false
   }
+}
+
+async function logout() {
+  if (loggingOut.value) return
+  // 只拦截用户主动退出；401 触发的自动注销由 store.clear() 直接完成，不经过这里。
+  if (hasUnsavedEditors()) {
+    logoutConfirmOpen.value = true
+    return
+  }
+  await executeLogout()
 }
 
 async function submit() {
@@ -56,7 +62,7 @@ async function submit() {
     <header class="app-header h-15 border-b border-card-border"
             :class="server.session ? 'bg-box' : 'login-topbar'">
       <div class="h-full flex-cb"
-           :class="server.session ? 'max-w-6xl px-5 mx-auto' : 'login-topbar-inner'">
+           :class="server.session ? (isWorkbench ? 'w-full px-4' : 'max-w-6xl px-5 mx-auto') : 'login-topbar-inner'">
         <RouterLink to="/" class="brand-link flex-c gap-2 min-w-0 font-medium no-underline"
                     :class="server.session ? 'text-g-900' : 'login-brand'"
                     :aria-label="server.session ? 'FarHaven（远栖）· 返回实例列表' : 'FarHaven（远栖）'"
@@ -103,6 +109,15 @@ async function submit() {
         </form>
       </div>
     </main>
+    <ElDialog v-model="logoutConfirmOpen" title="退出登录" width="440px" align-center append-to-body>
+      <p class="m-0 text-sm text-g-800">当前有未保存的草稿，退出登录将丢失这些修改。确定要退出登录吗？</p>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <ElButton @click="logoutConfirmOpen = false">取消</ElButton>
+          <ElButton type="danger" :loading="loggingOut" @click="executeLogout">确定退出</ElButton>
+        </div>
+      </template>
+    </ElDialog>
   </ElConfigProvider>
 </template>
 

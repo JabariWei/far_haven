@@ -1,121 +1,88 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, defineComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type PropType } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useServer } from './store'
-import TerminalPane from './TerminalPane.vue'
 import ChatPane from './ChatPane.vue'
-import type { TerminalStatus, TerminalStatusPayload } from './terminal-protocol'
+import ChatSessionSidebar from './chat/ChatSessionSidebar.vue'
+import { useChatStream } from './chat/useChatStream'
+import WorkbenchDock, { type DockOpenRequest, type DockTab } from './workbench/WorkbenchDock.vue'
+import type { TerminalStatusPayload } from './terminal-protocol'
 
-type WorkbenchView = 'terminal' | 'chat' | 'files' | 'git' | 'preview'
-interface OpenRequest {
-  path: string
-  seq: number
+defineOptions({ name: 'Workbench' })
+
+type MobileView = 'chat' | DockTab
+
+interface LayoutPrefs {
+  sidebarOpen: boolean
+  sidebarWidth: number
+  dockOpen: boolean
+  dockPosition: 'right' | 'bottom'
+  dockTab: DockTab
+  dockRightWidth: number
+  dockBottomHeight: number
 }
 
-const TABS: readonly { id: WorkbenchView; label: string }[] = [
-  { id: 'terminal', label: '终端' },
+const LAYOUT_KEY = 'farhaven-wb-layout'
+const DESKTOP_MIN = 1024
+const SIDEBAR_MIN = 200
+const SIDEBAR_MAX = 340
+const RIGHT_DOCK_MIN = 320
+const BOTTOM_DOCK_MIN = 200
+
+const DOCK_BUTTONS: readonly { id: DockTab; label: string }[] = [
+  { id: 'files', label: '文件' },
+  { id: 'git', label: 'Git' },
+  { id: 'preview', label: '预览' },
+  { id: 'terminal', label: '终端' }
+]
+
+const MOBILE_TABS: readonly { id: MobileView; label: string }[] = [
   { id: 'chat', label: '对话' },
   { id: 'files', label: '文件' },
   { id: 'git', label: 'Git' },
-  { id: 'preview', label: '预览' }
+  { id: 'preview', label: '预览' },
+  { id: 'terminal', label: '终端' }
 ]
-const STATUS_DOT: Record<TerminalStatus, string> = {
-  ready: 'bg-success',
-  connecting: 'bg-theme animate-pulse',
-  reconnecting: 'bg-warning',
-  taken: 'bg-warning',
-  exited: 'bg-g-500',
-  error: 'bg-danger',
-  unauthorized: 'bg-danger'
-}
 
-const FilesPane = defineAsyncComponent(() => import('./project/FilesPane.vue'))
-const GitPane = defineAsyncComponent(() => import('./project/GitPane.vue'))
-const PreviewPane = defineAsyncComponent(() => import('./project/PreviewPane.vue'))
-
-type TabIcon = readonly [tag: string, attrs: Record<string, string | number>]
-const TAB_ICONS: Record<WorkbenchView, readonly TabIcon[]> = {
-  terminal: [
-    ['rect', { x: 3, y: 4, width: 18, height: 16, rx: 2 }],
-    ['path', { d: 'm7 9 3 3-3 3m6 0h4' }]
-  ],
-  chat: [['path', { d: 'M21 12a8 8 0 0 1-8 8H5l-2 2V12a9 9 0 0 1 9-9h1a8 8 0 0 1 8 8Z' }]],
-  files: [['path', { d: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z' }]],
-  git: [
-    ['circle', { cx: 6, cy: 18, r: 3 }],
-    ['circle', { cx: 18, cy: 6, r: 3 }],
-    ['path', { d: 'M6 15V3M18 9a9 9 0 0 1-9 9' }]
-  ],
-  preview: [
-    ['path', { d: 'M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z' }],
-    ['circle', { cx: 12, cy: 12, r: 3 }]
-  ]
-}
-
-// 桌面与紧凑布局共用同一份标签模板，避免重复维护。
-const ViewTabs = defineComponent({
-  name: 'WorkbenchViewTabs',
-  props: {
-    active: { type: String as PropType<WorkbenchView>, required: true },
-    dense: { type: Boolean, default: false }
-  },
-  emits: {
-    select: (id: WorkbenchView) => TABS.some((tab) => tab.id === id)
-  },
-  setup(props, { emit }) {
-    return () =>
-      h(
-        'div',
-        {
-          class: 'view-tabs flex shrink-0 flex-nowrap items-center gap-1 rounded-custom-sm bg-g-100 p-1',
-          role: 'tablist',
-          'aria-label': '工作台视图'
-        },
-        TABS.map((tab) => {
-          const active = props.active === tab.id
-          return h(
-            'button',
-            {
-              key: tab.id,
-              id: `workbench-tab-${tab.id}`,
-              type: 'button',
-              role: 'tab',
-              class: [
-                'view-tab inline-flex h-8 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-custom-xs border text-sm leading-none transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-theme',
-                props.dense ? 'compact-tab gap-1 px-2' : 'gap-2 px-3',
-                active
-                  ? 'is-active border-card-border bg-box font-medium text-g-900'
-                  : 'border-transparent bg-transparent text-g-700 hover:text-g-900'
-              ],
-              'aria-selected': active,
-              'aria-controls': `workbench-panel-${tab.id}`,
-              onClick: () => emit('select', tab.id)
-            },
-            props.dense
-              ? tab.label
-              : [
-                  h(
-                    'svg',
-                    {
-                      width: 16,
-                      height: 16,
-                      viewBox: '0 0 24 24',
-                      fill: 'none',
-                      stroke: 'currentColor',
-                      'stroke-width': 1.8,
-                      'stroke-linecap': 'round',
-                      'stroke-linejoin': 'round',
-                      'aria-hidden': 'true'
-                    },
-                    TAB_ICONS[tab.id].map(([tag, attrs], index) => h(tag, { key: index, ...attrs }))
-                  ),
-                  tab.label
-                ]
-          )
-        })
-      )
+function loadLayout(): LayoutPrefs {
+  const defaults: LayoutPrefs = {
+    sidebarOpen: true,
+    sidebarWidth: 240,
+    dockOpen: true,
+    dockPosition: 'right',
+    dockTab: 'files',
+    dockRightWidth: 460,
+    dockBottomHeight: 280
   }
-})
+  try {
+    const raw = localStorage.getItem(LAYOUT_KEY)
+    if (!raw) return defaults
+    const parsed = JSON.parse(raw) as Partial<LayoutPrefs>
+    return {
+      sidebarOpen: typeof parsed.sidebarOpen === 'boolean' ? parsed.sidebarOpen : defaults.sidebarOpen,
+      sidebarWidth:
+        typeof parsed.sidebarWidth === 'number'
+          ? Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, parsed.sidebarWidth))
+          : defaults.sidebarWidth,
+      dockOpen: typeof parsed.dockOpen === 'boolean' ? parsed.dockOpen : defaults.dockOpen,
+      dockPosition: parsed.dockPosition === 'bottom' ? 'bottom' : 'right',
+      dockTab:
+        parsed.dockTab === 'git' || parsed.dockTab === 'preview' || parsed.dockTab === 'terminal'
+          ? parsed.dockTab
+          : 'files',
+      dockRightWidth:
+        typeof parsed.dockRightWidth === 'number'
+          ? Math.max(RIGHT_DOCK_MIN, Math.min(900, parsed.dockRightWidth))
+          : defaults.dockRightWidth,
+      dockBottomHeight:
+        typeof parsed.dockBottomHeight === 'number'
+          ? Math.max(BOTTOM_DOCK_MIN, Math.min(600, parsed.dockBottomHeight))
+          : defaults.dockBottomHeight
+    }
+  } catch {
+    return defaults
+  }
+}
 
 const route = useRoute()
 const router = useRouter()
@@ -125,26 +92,42 @@ const name = computed(() => {
   const raw = route.params.name
   return Array.isArray(raw) ? raw[0] ?? '' : String(raw ?? '')
 })
-const view = ref<WorkbenchView>('terminal')
-const mounted = reactive<Record<WorkbenchView, boolean>>({
-  terminal: true,
-  chat: false,
-  files: false,
-  git: false,
-  preview: false
+
+// Single shared chat WebSocket per instance (used by both ChatSessionSidebar and ChatPane).
+const chat = useChatStream(name)
+
+const layout = reactive<LayoutPrefs>(loadLayout())
+const mountedTabs = reactive<Record<DockTab, boolean>>({
+  files: layout.dockOpen && layout.dockTab === 'files',
+  git: layout.dockOpen && layout.dockTab === 'git',
+  preview: layout.dockOpen && layout.dockTab === 'preview',
+  terminal: false // Lazy mount to conserve server-wide 8 WS permits.
 })
-const filesOpenFile = ref<OpenRequest | null>(null)
-const gitOpenRoot = ref<OpenRequest | null>(null)
-const previewOpenFile = ref<OpenRequest | null>(null)
-const terminalRef = ref<InstanceType<typeof TerminalPane> | null>(null)
-const terminalStatus = ref<TerminalStatusPayload>({ state: 'connecting', label: '正在连接终端…' })
+
+const mobileView = ref<MobileView>('chat')
+const mobileDrawerOpen = ref(false)
+const filesOpenFile = ref<DockOpenRequest | null>(null)
+const gitOpenRoot = ref<DockOpenRequest | null>(null)
+const previewOpenFile = ref<DockOpenRequest | null>(null)
+const dirtyCount = ref(0)
+const terminalStatus = ref<TerminalStatusPayload>({ state: 'connecting', label: '终端未启动' })
 const loaded = ref(false)
 const viewportHeight = ref<number | null>(null)
 const viewportWidth = ref<number | null>(null)
+const dockRef = ref<InstanceType<typeof WorkbenchDock> | null>(null)
+const dragging = ref<'sidebar' | 'right' | 'bottom' | null>(null)
 
 let openSeq = 0
 let previousTitle = ''
 let viewportFrame: number | undefined
+
+const isDesktop = computed(() => (viewportWidth.value ?? 1280) >= DESKTOP_MIN)
+const compact = computed(
+  () =>
+    viewportHeight.value !== null &&
+    viewportHeight.value <= 540 &&
+    (viewportWidth.value ?? 0) <= 900
+)
 
 const instance = computed(() => server.instances.find((item) => item.name === name.value))
 const desktopUrl = computed(() => {
@@ -157,17 +140,7 @@ const desktopTitle = computed(() => {
   if (!instance.value) return '未找到实例的桌面地址'
   return '实例桌面尚未就绪'
 })
-const statusDotClass = computed(() => STATUS_DOT[terminalStatus.value.state])
-// Narrow + short viewports (including a phone soft keyboard, visualViewport <= 540px):
-// fold the app brand bar and secondary info, keep only back + view switch + content.
-const compact = computed(
-  () =>
-    viewportHeight.value !== null &&
-    viewportHeight.value <= 540 &&
-    (viewportWidth.value ?? 0) <= 900
-)
-// Phones keep all view labels on one row: drop tab icons and tighten padding.
-const narrow = computed(() => viewportWidth.value !== null && viewportWidth.value <= 640)
+
 const workbenchStyle = computed(() => {
   if (viewportHeight.value === null) return undefined
   return {
@@ -176,6 +149,173 @@ const workbenchStyle = computed(() => {
       : `calc(${viewportHeight.value}px - var(--header-height))`
   }
 })
+
+const effectiveSidebarWidth = computed(() => {
+  if (!isDesktop.value || !layout.sidebarOpen) return 0
+  return layout.sidebarWidth
+})
+
+const effectiveRightDockWidth = computed(() => {
+  if (!isDesktop.value || !layout.dockOpen || layout.dockPosition !== 'right') return 0
+  const maxWidth = Math.max(RIGHT_DOCK_MIN, Math.round((viewportWidth.value ?? 1280) * 0.62))
+  return Math.min(maxWidth, layout.dockRightWidth)
+})
+
+const effectiveBottomDockHeight = computed(() => {
+  if (!isDesktop.value || !layout.dockOpen || layout.dockPosition !== 'bottom') return 0
+  const maxHeight = Math.max(BOTTOM_DOCK_MIN, Math.round((viewportHeight.value ?? 800) * 0.6))
+  return Math.min(maxHeight, layout.dockBottomHeight)
+})
+
+const sidebarStyle = computed(() => ({ width: `${effectiveSidebarWidth.value}px` }))
+const rightDockStyle = computed(() => ({ width: `${effectiveRightDockWidth.value}px` }))
+const bottomDockStyle = computed(() => ({ height: `${effectiveBottomDockHeight.value}px` }))
+
+const globalStatusLabel = computed(() => {
+  if (layout.dockOpen && layout.dockTab === 'terminal' && mountedTabs.terminal) {
+    return terminalStatus.value.label
+  }
+  return chat.statusLabel.value
+})
+
+const globalStatusTone = computed(() => {
+  if (layout.dockOpen && layout.dockTab === 'terminal' && mountedTabs.terminal) {
+    if (terminalStatus.value.state === 'ready') return 'is-ready'
+    if (terminalStatus.value.state === 'connecting' || terminalStatus.value.state === 'reconnecting') return 'is-busy'
+    return 'is-error'
+  }
+  if (chat.state.value === 'ready') return chat.turnActive.value ? 'is-busy' : 'is-ready'
+  if (chat.state.value === 'connecting') return 'is-busy'
+  return 'is-error'
+})
+
+function persistLayout() {
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+watch(
+  () => ({ ...layout }),
+  persistLayout,
+  { deep: true }
+)
+
+function ensureMounted(tab: DockTab) {
+  mountedTabs[tab] = true
+}
+
+function nextRequest(path: string): DockOpenRequest {
+  openSeq += 1
+  return { path, seq: openSeq }
+}
+
+function openDockTab(tab: DockTab, toggleIfActive = false) {
+  if (!isDesktop.value) {
+    ensureMounted(tab)
+    mobileView.value = tab
+    if (tab === 'terminal') void nextTick(() => dockRef.value?.refitTerminal())
+    return
+  }
+  if (toggleIfActive && layout.dockOpen && layout.dockTab === tab) {
+    layout.dockOpen = false
+    return
+  }
+  ensureMounted(tab)
+  layout.dockTab = tab
+  layout.dockOpen = true
+  // Keep chat column >= 360px when opening right dock on tight desktop widths.
+  if (layout.dockPosition === 'right') {
+    const vw = viewportWidth.value ?? 1280
+    if (vw - layout.dockRightWidth - (layout.sidebarOpen ? layout.sidebarWidth : 0) < 360) {
+      layout.sidebarOpen = false
+    }
+  }
+  if (tab === 'terminal') {
+    void nextTick(() => {
+      dockRef.value?.refitTerminal()
+      dockRef.value?.focusTerminal()
+    })
+  }
+}
+
+function toggleSidebar() {
+  if (!isDesktop.value) {
+    mobileDrawerOpen.value = !mobileDrawerOpen.value
+    return
+  }
+  layout.sidebarOpen = !layout.sidebarOpen
+}
+
+function toggleDockPosition() {
+  layout.dockPosition = layout.dockPosition === 'right' ? 'bottom' : 'right'
+  if (layout.dockTab === 'terminal') {
+    void nextTick(() => dockRef.value?.refitTerminal())
+  }
+}
+
+function openFiles(path: string) {
+  filesOpenFile.value = nextRequest(path)
+  openDockTab('files', false)
+}
+
+function openGit(path: string) {
+  gitOpenRoot.value = nextRequest(path)
+  openDockTab('git', false)
+}
+
+function openPreview(path: string) {
+  previewOpenFile.value = nextRequest(path)
+  openDockTab('preview', false)
+}
+
+function selectMobileView(target: MobileView) {
+  mobileView.value = target
+  if (target !== 'chat') {
+    ensureMounted(target)
+    if (target === 'terminal') {
+      void nextTick(() => dockRef.value?.refitTerminal())
+    }
+  }
+}
+
+function startResize(kind: 'sidebar' | 'right' | 'bottom', event: PointerEvent) {
+  event.preventDefault()
+  dragging.value = kind
+  const startX = event.clientX
+  const startY = event.clientY
+  const initialSidebar = layout.sidebarWidth
+  const initialRight = layout.dockRightWidth
+  const initialBottom = layout.dockBottomHeight
+
+  const onMove = (e: PointerEvent) => {
+    if (kind === 'sidebar') {
+      layout.sidebarWidth = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, initialSidebar + (e.clientX - startX)))
+    } else if (kind === 'right') {
+      const vw = viewportWidth.value ?? 1280
+      const maxRight = Math.max(RIGHT_DOCK_MIN, Math.min(Math.round(vw * 0.62), vw - 360 - effectiveSidebarWidth.value))
+      layout.dockRightWidth = Math.max(RIGHT_DOCK_MIN, Math.min(maxRight, initialRight - (e.clientX - startX)))
+    } else {
+      const vh = viewportHeight.value ?? 800
+      const maxBottom = Math.max(BOTTOM_DOCK_MIN, Math.round(vh * 0.6))
+      layout.dockBottomHeight = Math.max(BOTTOM_DOCK_MIN, Math.min(maxBottom, initialBottom - (e.clientY - startY)))
+    }
+  }
+
+  const onUp = () => {
+    dragging.value = null
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    if (layout.dockTab === 'terminal') {
+      void nextTick(() => dockRef.value?.refitTerminal())
+    }
+  }
+
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+}
 
 function updateTitle() {
   document.title = `${name.value || '工作台'} · 工作台 · FarHaven（远栖）`
@@ -196,68 +336,6 @@ function goBack() {
   }
 }
 
-function clearOpenRequest(target: WorkbenchView) {
-  if (target === 'files') filesOpenFile.value = null
-  else if (target === 'git') gitOpenRoot.value = null
-  else if (target === 'preview') previewOpenFile.value = null
-}
-
-function activate(next: WorkbenchView) {
-  mounted[next] = true
-  view.value = next
-}
-
-function selectView(next: WorkbenchView) {
-  if (next === view.value) return
-  activate(next)
-  if (next === 'terminal') {
-    void nextTick(() => {
-      terminalRef.value?.refit()
-      terminalRef.value?.focus()
-    })
-  }
-}
-
-function nextRequest(path: string): OpenRequest {
-  openSeq += 1
-  return { path, seq: openSeq }
-}
-
-// 跨视图请求只在事件发生时生成一次并递增序号；手动点标签不会重新赋值或重放旧路径。
-function openGit(directory: string) {
-  gitOpenRoot.value = nextRequest(directory)
-  activate('git')
-}
-
-function openFiles(path: string) {
-  filesOpenFile.value = nextRequest(path)
-  activate('files')
-}
-
-function openPreview(path: string) {
-  previewOpenFile.value = nextRequest(path)
-  activate('preview')
-}
-
-function resetForInstance() {
-  view.value = 'terminal'
-  mounted.terminal = true
-  mounted.chat = false
-  mounted.files = false
-  mounted.git = false
-  mounted.preview = false
-  filesOpenFile.value = null
-  gitOpenRoot.value = null
-  previewOpenFile.value = null
-  openSeq = 0
-  loaded.value = false
-  terminalStatus.value = { state: 'connecting', label: '正在连接终端…' }
-}
-
-function onTerminalStatus(payload: TerminalStatusPayload) {
-  terminalStatus.value = payload
-}
-
 function syncViewport() {
   const height = window.visualViewport?.height ?? window.innerHeight
   const width = window.visualViewport?.width ?? window.innerWidth
@@ -274,14 +352,15 @@ function scheduleViewportSync() {
 }
 
 watch(name, () => {
-  resetForInstance()
+  filesOpenFile.value = null
+  gitOpenRoot.value = null
+  previewOpenFile.value = null
+  dirtyCount.value = 0
+  terminalStatus.value = { state: 'connecting', label: '终端未启动' }
+  mountedTabs.terminal = false
+  if (layout.dockOpen && layout.dockTab === 'files') mountedTabs.files = true
   updateTitle()
   void loadInstances()
-})
-
-// 离开某个新视图时丢弃已消费的跨视图请求，之后手动切回不会重开旧路径。
-watch(view, (next, prev) => {
-  if (prev && prev !== next) clearOpenRequest(prev)
 })
 
 watch(
@@ -312,263 +391,536 @@ onBeforeUnmount(() => {
 
 <template>
   <main
-    class="workbench mx-auto flex w-full max-w-6xl flex-col overflow-hidden px-4 py-4 sm:px-5 sm:py-5"
-    :class="{ 'is-compact': compact }"
+    class="ide-workbench"
+    :class="{ 'is-compact': compact, 'is-dragging': dragging !== null }"
     :style="workbenchStyle"
     :aria-label="name ? `${name} 工作台` : '工作台'"
   >
-    <div v-if="compact" class="compact-bar mb-2 flex-c shrink-0 gap-2">
-      <button type="button" class="tool-btn compact-back shrink-0" aria-label="返回实例列表" @click="goBack">
+    <div v-if="compact" class="compact-bar">
+      <button type="button" class="wb-btn is-icon" aria-label="返回实例列表" @click="goBack">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="m15 18-6-6 6-6" />
         </svg>
       </button>
-      <ViewTabs class="ml-auto" :active="view" dense @select="selectView" />
+      <div class="compact-tabs" role="tablist">
+        <button
+          v-for="tab in MOBILE_TABS"
+          :key="tab.id"
+          type="button"
+          role="tab"
+          class="wb-pill"
+          :class="{ 'is-active': mobileView === tab.id }"
+          :aria-selected="mobileView === tab.id"
+          @click="selectMobileView(tab.id)"
+        >
+          {{ tab.label }}
+        </button>
+      </div>
     </div>
 
-    <header v-show="!compact" class="mb-3 shrink-0 sm:mb-4">
-      <div class="flex-c gap-2 sm:gap-3">
-        <button type="button" class="tool-btn shrink-0" aria-label="返回实例列表" @click="goBack">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <header v-else class="wb-header">
+      <div class="wb-head-left">
+        <button type="button" class="wb-btn" aria-label="返回实例列表" @click="goBack">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="m15 18-6-6 6-6" />
           </svg>
-          <span class="sm:hidden">返回</span>
-          <span class="hidden sm:inline">实例列表</span>
+          <span class="hidden sm:inline">实例</span>
         </button>
-        <h1 class="min-w-0 flex-1 truncate text-xl font-medium text-g-900" :title="name">{{ name || '工作台' }}</h1>
+        <h1 class="wb-title" :title="name">{{ name || '工作台' }}</h1>
+        <span class="wb-status">
+          <span class="wb-status-dot" :class="globalStatusTone" aria-hidden="true"></span>
+          <span class="hidden md:inline">{{ globalStatusLabel }}</span>
+        </span>
+      </div>
+
+      <div v-if="isDesktop" class="wb-head-right">
+        <div class="dock-toggle-group" role="group" aria-label="辅助面板开关">
+          <button
+            v-for="btn in DOCK_BUTTONS"
+            :key="btn.id"
+            type="button"
+            class="wb-pill"
+            :class="{ 'is-active': layout.dockOpen && layout.dockTab === btn.id }"
+            @click="openDockTab(btn.id, true)"
+          >
+            {{ btn.label }}
+            <span v-if="btn.id === 'files' && dirtyCount > 0" class="pill-dirty-dot"></span>
+          </button>
+        </div>
+
         <button
           type="button"
-          class="tool-btn shrink-0"
+          class="wb-btn is-icon"
           :disabled="server.refreshing"
-          :aria-label="server.refreshing ? '正在刷新工作台' : '刷新工作台'"
+          :aria-label="server.refreshing ? '正在刷新实例信息' : '刷新实例信息'"
+          title="刷新实例信息"
           @click="loadInstances"
         >
-          <svg :class="{ 'animate-spin': server.refreshing }" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg :class="{ 'animate-spin': server.refreshing }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12a9 9 0 1 1-2.64-6.36" />
             <path d="M21 3v6h-6" />
           </svg>
-          <span class="hidden sm:inline">刷新</span>
         </button>
+
         <a
           v-if="desktopUrl"
-          class="tool-btn tool-btn-link shrink-0"
+          class="wb-btn is-link"
           :href="desktopUrl"
           target="_blank"
           rel="noopener noreferrer"
           :title="desktopTitle"
         >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M14 4h6v6M20 4l-9 9" />
-            <path d="M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" />
-          </svg>
-          <span class="sm:hidden">桌面</span>
-          <span class="hidden sm:inline">打开桌面</span>
+          桌面
         </a>
-        <span v-else class="tool-btn is-disabled shrink-0" role="link" aria-disabled="true" :title="desktopTitle">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M14 4h6v6M20 4l-9 9" />
-            <path d="M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" />
-          </svg>
-          <span class="sm:hidden">桌面</span>
-          <span class="hidden sm:inline">打开桌面</span>
-        </span>
+        <span v-else class="wb-btn is-disabled" aria-disabled="true" :title="desktopTitle">桌面</span>
       </div>
 
-      <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-g-600">
-        <span class="flex-c gap-2 text-g-700" aria-live="polite">
-          <span class="h-2 w-2 shrink-0 rounded-full" :class="statusDotClass" aria-hidden="true"></span>
-          {{ terminalStatus.label }}
-        </span>
-        <span v-if="instance">桌面 127.0.0.1:{{ instance.port }}</span>
-        <span v-if="loaded && !instance && !server.refreshing" class="text-warning">实例列表中未找到「{{ name }}」</span>
+      <div v-else class="mobile-tabs" role="tablist" aria-label="工作台视图">
+        <button
+          v-for="tab in MOBILE_TABS"
+          :key="tab.id"
+          type="button"
+          role="tab"
+          class="wb-pill"
+          :class="{ 'is-active': mobileView === tab.id }"
+          :aria-selected="mobileView === tab.id"
+          @click="selectMobileView(tab.id)"
+        >
+          {{ tab.label }}
+        </button>
       </div>
-      <ElAlert v-if="server.error" class="mt-3" type="warning" :title="server.error" :closable="false" />
     </header>
 
-    <section class="art-card flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div v-if="!compact" class="flex shrink-0 items-center gap-2 border-b border-card-border px-3 py-2 sm:px-4">
-        <ViewTabs :active="view" :dense="narrow" @select="selectView" />
+    <div v-if="isDesktop" class="ide-body">
+      <div v-show="layout.sidebarOpen" class="sidebar-slot" :style="sidebarStyle">
+        <ChatSessionSidebar
+          :sessions="chat.sessions.value"
+          :active-session="chat.activeSession.value"
+          :status-label="chat.statusLabel.value"
+          :conn-state="chat.state.value"
+          :disabled="chat.menuDisabled.value"
+          :pending="chat.menuPending.value"
+          :error="chat.menuError.value"
+          :turn-active="chat.turnActive.value"
+          @command="chat.sendMenuCommand($event)"
+          @reconnect="chat.connect(true)"
+          @close="layout.sidebarOpen = false"
+        />
+      </div>
+      <div
+        v-show="layout.sidebarOpen"
+        class="splitter is-vertical"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整会话栏宽度"
+        @pointerdown="startResize('sidebar', $event)"
+      ></div>
+
+      <div class="center-column">
+        <div class="chat-slot">
+          <ChatPane
+            :name="name"
+            :chat="chat"
+            :sidebar-open="layout.sidebarOpen"
+            @open-file="openFiles"
+            @open-panel="openDockTab($event, false)"
+            @toggle-sidebar="toggleSidebar"
+          />
+        </div>
+
+        <template v-if="layout.dockOpen && layout.dockPosition === 'bottom'">
+          <div
+            class="splitter is-horizontal"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="调整底部面板高度"
+            @pointerdown="startResize('bottom', $event)"
+          ></div>
+          <div class="bottom-dock-slot" :style="bottomDockStyle">
+            <WorkbenchDock
+              ref="dockRef"
+              :name="name"
+              :active-tab="layout.dockTab"
+              position="bottom"
+              :mounted-tabs="mountedTabs"
+              :files-open-file="filesOpenFile"
+              :git-open-root="gitOpenRoot"
+              :preview-open-file="previewOpenFile"
+              :dirty-count="dirtyCount"
+              :terminal-status="terminalStatus"
+              @select-tab="openDockTab($event, false)"
+              @toggle-position="toggleDockPosition"
+              @close="layout.dockOpen = false"
+              @open-files="openFiles"
+              @open-git="openGit"
+              @open-preview="openPreview"
+              @terminal-status="terminalStatus = $event"
+              @dirty-count="dirtyCount = $event"
+            />
+          </div>
+        </template>
       </div>
 
-      <div class="workbench-body">
+      <template v-if="layout.dockOpen && layout.dockPosition === 'right'">
         <div
-          id="workbench-panel-terminal"
-          class="pane-layer terminal-layer"
-          :class="{ 'pane-hidden': view !== 'terminal' }"
-          :aria-hidden="view !== 'terminal'"
-          :inert="view !== 'terminal'"
-          role="tabpanel"
-          aria-labelledby="workbench-tab-terminal"
-        >
-          <TerminalPane :key="name" ref="terminalRef" :name="name" @status="onTerminalStatus" />
-        </div>
-        <div
-          v-if="mounted.chat"
-          id="workbench-panel-chat"
-          class="pane-layer chat-layer"
-          :class="{ 'pane-hidden': view !== 'chat' }"
-          :aria-hidden="view !== 'chat'"
-          :inert="view !== 'chat'"
-          role="tabpanel"
-          aria-labelledby="workbench-tab-chat"
-        >
-          <ChatPane :key="name" :name="name" class="chat-pane" />
-        </div>
-        <div
-          v-if="mounted.files"
-          id="workbench-panel-files"
-          class="pane-layer project-layer"
-          :class="{ 'pane-hidden': view !== 'files' }"
-          :aria-hidden="view !== 'files'"
-          :inert="view !== 'files'"
-          role="tabpanel"
-          aria-labelledby="workbench-tab-files"
-        >
-          <FilesPane
-            :key="name"
-            class="project-pane"
+          class="splitter is-vertical"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整右侧面板宽度"
+          @pointerdown="startResize('right', $event)"
+        ></div>
+        <div class="right-dock-slot" :style="rightDockStyle">
+          <WorkbenchDock
+            ref="dockRef"
             :name="name"
-            :active="view === 'files'"
-            :open-file="filesOpenFile"
-            @git="openGit"
-            @preview="openPreview"
+            :active-tab="layout.dockTab"
+            position="right"
+            :mounted-tabs="mountedTabs"
+            :files-open-file="filesOpenFile"
+            :git-open-root="gitOpenRoot"
+            :preview-open-file="previewOpenFile"
+            :dirty-count="dirtyCount"
+            :terminal-status="terminalStatus"
+            @select-tab="openDockTab($event, false)"
+            @toggle-position="toggleDockPosition"
+            @close="layout.dockOpen = false"
+            @open-files="openFiles"
+            @open-git="openGit"
+            @open-preview="openPreview"
+            @terminal-status="terminalStatus = $event"
+            @dirty-count="dirtyCount = $event"
           />
         </div>
-        <div
-          v-if="mounted.git"
-          id="workbench-panel-git"
-          class="pane-layer project-layer"
-          :class="{ 'pane-hidden': view !== 'git' }"
-          :aria-hidden="view !== 'git'"
-          :inert="view !== 'git'"
-          role="tabpanel"
-          aria-labelledby="workbench-tab-git"
-        >
-          <GitPane
-            :key="name"
-            class="project-pane"
-            :name="name"
-            :active="view === 'git'"
-            :open-root="gitOpenRoot"
-            @open="openFiles"
-          />
-        </div>
-        <div
-          v-if="mounted.preview"
-          id="workbench-panel-preview"
-          class="pane-layer project-layer"
-          :class="{ 'pane-hidden': view !== 'preview' }"
-          :aria-hidden="view !== 'preview'"
-          :inert="view !== 'preview'"
-          role="tabpanel"
-          aria-labelledby="workbench-tab-preview"
-        >
-          <PreviewPane
-            :key="name"
-            class="project-pane"
-            :name="name"
-            :active="view === 'preview'"
-            :open-file="previewOpenFile"
-            @open="openFiles"
+      </template>
+    </div>
+
+    <div v-else class="mobile-body">
+      <div
+        class="mobile-layer"
+        :class="{ 'is-hidden': mobileView !== 'chat' }"
+        :aria-hidden="mobileView !== 'chat'"
+        :inert="mobileView !== 'chat'"
+      >
+        <ChatPane
+          :name="name"
+          :chat="chat"
+          :sidebar-open="mobileDrawerOpen"
+          :compact="compact"
+          @open-file="openFiles"
+          @open-panel="openDockTab($event, false)"
+          @toggle-sidebar="mobileDrawerOpen = !mobileDrawerOpen"
+        />
+      </div>
+
+      <div
+        v-if="mobileView !== 'chat'"
+        class="mobile-layer"
+      >
+        <WorkbenchDock
+          ref="dockRef"
+          :name="name"
+          :active-tab="mobileView"
+          position="right"
+          standalone
+          :mounted-tabs="mountedTabs"
+          :files-open-file="filesOpenFile"
+          :git-open-root="gitOpenRoot"
+          :preview-open-file="previewOpenFile"
+          :dirty-count="dirtyCount"
+          :terminal-status="terminalStatus"
+          @open-files="openFiles"
+          @open-git="openGit"
+          @open-preview="openPreview"
+          @terminal-status="terminalStatus = $event"
+          @dirty-count="dirtyCount = $event"
+        />
+      </div>
+
+      <div v-if="mobileDrawerOpen" class="drawer-backdrop" @click="mobileDrawerOpen = false">
+        <div class="drawer-sheet" @click.stop>
+          <ChatSessionSidebar
+            :sessions="chat.sessions.value"
+            :active-session="chat.activeSession.value"
+            :status-label="chat.statusLabel.value"
+            :conn-state="chat.state.value"
+            :disabled="chat.menuDisabled.value"
+            :pending="chat.menuPending.value"
+            :error="chat.menuError.value"
+            :turn-active="chat.turnActive.value"
+            mobile-drawer
+            @command="chat.sendMenuCommand($event)"
+            @reconnect="chat.connect(true)"
+            @close="mobileDrawerOpen = false"
           />
         </div>
       </div>
-    </section>
+    </div>
   </main>
 </template>
 
 <style scoped>
-.workbench {
+.ide-workbench {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
   height: calc(100vh - var(--header-height));
   height: calc(100dvh - var(--header-height));
   min-height: 0;
+  overflow: hidden;
+  background: var(--default-bg-color);
 }
 
-.workbench.is-compact {
-  padding: 8px;
+.ide-workbench.is-dragging {
+  user-select: none;
 }
 
-.compact-back {
-  width: 36px;
+.wb-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 44px;
+  flex-shrink: 0;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--art-card-border);
+  background: var(--default-box-color);
+}
+
+.compact-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  flex-shrink: 0;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--art-card-border);
+  background: var(--default-box-color);
+}
+
+.compact-tabs,
+.mobile-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  overflow-x: auto;
+}
+
+.wb-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wb-title {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--art-gray-900);
+}
+
+.wb-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--art-gray-600);
+}
+
+.wb-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--art-gray-400);
+}
+
+.wb-status-dot.is-ready { background: var(--art-success); }
+.wb-status-dot.is-busy { background: var(--theme-color); }
+.wb-status-dot.is-error { background: var(--art-danger); }
+
+.wb-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.dock-toggle-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--art-card-border);
+  border-radius: 8px;
+  background: var(--art-gray-100);
+}
+
+.wb-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--art-gray-700);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wb-pill:hover {
+  color: var(--art-gray-900);
+}
+
+.wb-pill.is-active {
+  background: var(--default-box-color);
+  color: var(--art-gray-900);
+  font-weight: 500;
+  box-shadow: 0 0 0 1px var(--art-card-border);
+}
+
+.pill-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--art-warning);
+}
+
+.wb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--default-border);
+  border-radius: 6px;
+  background: var(--default-box-color);
+  color: var(--art-gray-800);
+  font-size: 12px;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wb-btn.is-icon {
+  width: 28px;
   padding: 0;
 }
 
-.workbench-body {
-  position: relative;
-  flex: 1 1 0%;
-  min-height: 0;
+.wb-btn.is-link {
+  color: var(--theme-color);
 }
 
-.pane-layer {
+.wb-btn.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wb-btn:hover:not(:disabled):not(.is-disabled) {
+  background: var(--art-hover-color);
+}
+
+.ide-body {
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sidebar-slot,
+.right-dock-slot {
+  flex-shrink: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.center-column {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 360px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.chat-slot {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.bottom-dock-slot {
+  flex-shrink: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.splitter {
+  flex-shrink: 0;
+  background: transparent;
+  transition: background-color 0.15s;
+}
+
+.splitter:hover {
+  background: color-mix(in srgb, var(--theme-color) 35%, transparent);
+}
+
+.splitter.is-vertical {
+  width: 4px;
+  cursor: col-resize;
+}
+
+.splitter.is-horizontal {
+  height: 4px;
+  cursor: row-resize;
+}
+
+.mobile-body {
+  position: relative;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mobile-layer {
   position: absolute;
   inset: 0;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
-.pane-hidden {
+.mobile-layer.is-hidden {
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
 }
 
-.chat-layer {
-  overflow-y: auto;
-  overscroll-behavior: contain;
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  background: color-mix(in srgb, var(--art-gray-900) 40%, transparent);
 }
 
-.chat-pane {
-  flex: 1 1 auto;
-  width: 100%;
-  min-height: 0;
-}
-
-.pane-layer > .project-pane {
-  flex: 1 1 auto;
-  width: 100%;
-  height: auto;
-  max-height: none;
-  min-height: 0;
-  min-width: 0;
-}
-
-.tool-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 12px;
-  border: 1px solid var(--default-border);
-  border-radius: calc(var(--custom-radius) / 2);
+.drawer-sheet {
+  width: 280px;
+  max-width: 85vw;
+  height: 100%;
   background: var(--default-box-color);
-  color: var(--art-gray-800);
-  font-size: 14px;
-  line-height: 1;
-  white-space: nowrap;
-  text-decoration: none;
-  cursor: pointer;
-  transition: all 0.2s;
-}
-
-.tool-btn:hover:not(:disabled):not(.is-disabled) {
-  background: var(--art-hover-color);
-  color: var(--art-gray-900);
-}
-
-.tool-btn:focus-visible {
-  outline: 2px solid var(--theme-color);
-  outline-offset: 2px;
-}
-
-.tool-btn:disabled,
-.tool-btn.is-disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
-.tool-btn-link {
-  color: var(--theme-color);
+  box-shadow: 0 8px 32px color-mix(in srgb, var(--art-gray-900) 20%, transparent);
 }
 </style>

@@ -16,6 +16,7 @@ import {
   type ToolKind,
   type ToolStatus
 } from './tool-event'
+import { extractToolFilePath } from './chat/activity-groups'
 
 interface ToolData {
   id: string
@@ -25,8 +26,14 @@ interface ToolData {
   output: string
 }
 
-const props = defineProps<{ tool: ToolData; disabled: boolean }>()
-const emit = defineEmits<{ decision: [payload: { id: string; allow: boolean }] }>()
+const props = withDefaults(
+  defineProps<{ tool: ToolData; disabled: boolean; compact?: boolean; hideDecisionFooter?: boolean }>(),
+  { compact: false, hideDecisionFooter: false }
+)
+const emit = defineEmits<{
+  decision: [payload: { id: string; allow: boolean }]
+  'open-file': [path: string]
+}>()
 
 const toolKind = computed<ToolKind>(() => resolveToolKind(props.tool.name))
 
@@ -179,18 +186,47 @@ const writePreview = computed<WritePreview | null>(() => {
 })
 
 const showOutput = computed(() => isTerminal.value || (props.tool.status === 'running' && props.tool.output !== ''))
+const openablePath = computed(() =>
+  extractToolFilePath({
+    id: props.tool.id,
+    name: props.tool.name,
+    status: props.tool.status,
+    input: props.tool.input,
+    output: props.tool.output
+  })
+)
+const hasRichPreview = computed(
+  () =>
+    !incomplete.value &&
+    ((toolKind.value === 'Bash' && hasBashCommand.value) ||
+      (toolKind.value === 'Edit' && Boolean(editDiff.value && editDiff.value.rows.length)) ||
+      (toolKind.value === 'Write' && Boolean(writePreview.value)))
+)
+const rawOpen = ref(!hasRichPreview.value)
+watch([() => props.tool.id, hasRichPreview, incomplete], () => {
+  if (!hasRichPreview.value || incomplete.value) rawOpen.value = true
+})
 </script>
 
 <template>
   <article
     class="tool-card"
-    :class="[`status-${tool.status}`, { 'is-collapsed': !bodyVisible }]"
+    :class="[`status-${tool.status}`, { 'is-collapsed': !bodyVisible, 'is-compact': compact }]"
     :aria-label="`${toolLabel} 工具调用`"
   >
     <header class="tool-head">
       <div class="tool-ident">
         <span class="tool-name" :title="toolLabel">{{ toolLabel }}</span>
-        <span class="tool-summary" :title="summaryTitle">{{ summary }}</span>
+        <button
+          v-if="openablePath"
+          type="button"
+          class="tool-summary is-link"
+          :title="`在编辑器中打开 ${openablePath}`"
+          @click="emit('open-file', openablePath)"
+        >
+          {{ summary }}
+        </button>
+        <span v-else class="tool-summary" :title="summaryTitle">{{ summary }}</span>
       </div>
       <div class="tool-head-right">
         <span class="status-chip" :class="`is-${tool.status}`">
@@ -243,9 +279,20 @@ const showOutput = computed(() => isTerminal.value || (props.tool.status === 'ru
       <section class="tool-section">
         <div class="section-head">
           <span>原始参数</span>
-          <span class="section-meta">{{ incomplete ? '参数不完整' : '完整 JSON' }}</span>
+          <div class="raw-head-actions">
+            <span class="section-meta">{{ incomplete ? '参数不完整' : '完整 JSON' }}</span>
+            <button
+              v-if="hasRichPreview"
+              type="button"
+              class="raw-toggle-btn"
+              :aria-expanded="rawOpen"
+              @click="rawOpen = !rawOpen"
+            >
+              {{ rawOpen ? '收起' : '查看原始参数' }}
+            </button>
+          </div>
         </div>
-        <pre class="raw-pre" tabindex="0">{{ rawInputText }}</pre>
+        <pre v-if="rawOpen || !hasRichPreview" class="raw-pre" tabindex="0">{{ rawInputText }}</pre>
       </section>
 
       <section v-if="toolKind === 'Edit'" class="tool-section">
@@ -279,7 +326,7 @@ const showOutput = computed(() => isTerminal.value || (props.tool.status === 'ru
       </section>
     </div>
 
-    <footer v-if="tool.status === 'pending'" class="decision-bar">
+    <footer v-if="tool.status === 'pending' && !hideDecisionFooter" class="decision-bar">
       <p class="decision-note" :class="{ 'is-warn': disabled && !locked, 'is-locked': locked }">{{ pendingNote }}</p>
       <div class="decision-actions">
         <button type="button" class="decision-btn deny-btn" :disabled="!canDeny" @click="decide(false)">拒绝</button>
@@ -848,5 +895,47 @@ const showOutput = computed(() => isTerminal.value || (props.tool.status === 'ru
   .chevron {
     transition: none;
   }
+}
+
+.tool-card.is-compact {
+  --te-head-pad: 4px 8px;
+  --te-head-min: 32px;
+  --te-body-pad: 8px;
+  --te-body-gap: 8px;
+}
+
+.tool-summary.is-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--theme-color);
+  text-align: left;
+  cursor: pointer;
+}
+
+.tool-summary.is-link:hover {
+  text-decoration: underline;
+}
+
+.raw-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.raw-toggle-btn {
+  padding: 2px 6px;
+  border: 1px solid var(--default-border);
+  border-radius: 4px;
+  background: var(--default-box-color);
+  color: var(--art-gray-700);
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.raw-toggle-btn:hover {
+  background: var(--art-hover-color);
+  color: var(--art-gray-900);
 }
 </style>

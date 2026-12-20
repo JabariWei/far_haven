@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { project } from './api'
+import { project, ProjectError } from './api'
 import {
   WORKSPACE_ROOT,
   errorMessage,
@@ -7,6 +7,7 @@ import {
   normalizeRootDir
 } from './paths'
 import {
+  buildGitCommitRequest,
   buildGitRequest,
   isValidGitEntryPath,
   type GitDiffResponse as GitDiffResult,
@@ -115,6 +116,13 @@ export function useGitPane(props: GitPaneProps, emit: GitPaneEmit) {
 
   const acting = ref<string | null>(null)
   const actionError = ref('')
+  const batchBusy = ref(false)
+
+  const commitMessage = ref('')
+  const committing = ref(false)
+  const commitError = ref('')
+  const commitNotice = ref('')
+  const commitUnsupported = ref(false)
 
   let appliedOpenSeq = 0
   let mountedFlag = false
@@ -394,6 +402,74 @@ export function useGitPane(props: GitPaneProps, emit: GitPaneEmit) {
     if (row) void toggleStage(row)
   }
 
+  async function stageAll() {
+    if (batchBusy.value || acting.value) return
+    const targets = rows.value.unstaged.filter((r) => r.repoPath)
+    if (targets.length === 0) return
+    batchBusy.value = true
+    actionError.value = ''
+    try {
+      for (const row of targets) {
+        const payload = buildGitRequest('git_stage', appliedRel.value, row.repoPath)
+        if (!payload) continue
+        await project<{ ok: true }>(props.name, payload)
+      }
+      await loadStatus()
+    } catch (err) {
+      actionError.value = errorMessage(err, '全部暂存失败')
+    } finally {
+      batchBusy.value = false
+    }
+  }
+
+  async function unstageAll() {
+    if (batchBusy.value || acting.value) return
+    const targets = rows.value.staged.filter((r) => r.repoPath)
+    if (targets.length === 0) return
+    batchBusy.value = true
+    actionError.value = ''
+    try {
+      for (const row of targets) {
+        const payload = buildGitRequest('git_unstage', appliedRel.value, row.repoPath)
+        if (!payload) continue
+        await project<{ ok: true }>(props.name, payload)
+      }
+      await loadStatus()
+    } catch (err) {
+      actionError.value = errorMessage(err, '全部取消暂存失败')
+    } finally {
+      batchBusy.value = false
+    }
+  }
+
+  async function submitCommit() {
+    if (committing.value || rows.value.staged.length === 0) return
+    commitError.value = ''
+    commitNotice.value = ''
+    commitUnsupported.value = false
+    const payload = buildGitCommitRequest(appliedRel.value, commitMessage.value)
+    if (!payload) {
+      commitError.value = '请输入有效的提交说明（非空、不含控制字符且不超过 4096 字节）。'
+      return
+    }
+    committing.value = true
+    try {
+      const res = await project<{ ok: true; commit?: string }>(props.name, payload)
+      commitMessage.value = ''
+      commitNotice.value = res?.commit ? `已提交变更（${res.commit}）。` : '已成功提交暂存区变更。'
+      await loadStatus()
+    } catch (err) {
+      if (err instanceof ProjectError && err.code === 'invalid_request') {
+        commitUnsupported.value = true
+        commitError.value = '当前实例内 Agent 暂未升级至阶段二（未启用 git_commit），提交说明已保留。'
+      } else {
+        commitError.value = errorMessage(err, '提交失败')
+      }
+    } finally {
+      committing.value = false
+    }
+  }
+
   function syncWidth(width: number) {
     if (!Number.isFinite(width) || width <= 0) return
     wide.value = width >= WIDE_BREAKPOINT
@@ -476,6 +552,12 @@ export function useGitPane(props: GitPaneProps, emit: GitPaneEmit) {
     diffError,
     acting,
     actionError,
+    batchBusy,
+    commitMessage,
+    committing,
+    commitError,
+    commitNotice,
+    commitUnsupported,
     statusLabel,
     statusGlyph,
     statusTone,
@@ -486,6 +568,9 @@ export function useGitPane(props: GitPaneProps, emit: GitPaneEmit) {
     submitRoot,
     openRow,
     toggleStage,
-    toggleSelected
+    toggleSelected,
+    stageAll,
+    unstageAll,
+    submitCommit
   }
 }

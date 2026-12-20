@@ -1,6 +1,7 @@
 use crate::{
-    AgentAction, CHAT_MAX_BYTES, MAX_HISTORY_TOOLS, MAX_LINE, MAX_SESSIONS, MAX_TOOL_EVENT_BYTES,
-    exact_keys,
+    AgentAction, CHAT_MAX_BYTES, MAX_HISTORY_THINKING_BYTES, MAX_HISTORY_TOOL_INPUT_BYTES,
+    MAX_HISTORY_TOOL_OUTPUT_BYTES, MAX_HISTORY_TOOLS, MAX_LINE, MAX_SESSIONS,
+    MAX_TOOL_EVENT_BYTES, allowed_keys, exact_keys,
     path::{clean_title, is_hex_id, is_session_id},
     valid_tool_name,
 };
@@ -26,6 +27,12 @@ pub enum ChatCommand {
             skip_serializing_if = "Option::is_none"
         )]
         tools: Option<bool>,
+        #[serde(
+            default,
+            deserialize_with = "present_bool",
+            skip_serializing_if = "Option::is_none"
+        )]
+        auto_read: Option<bool>,
     },
     Cancel,
     Reset,
@@ -51,14 +58,25 @@ pub enum ChatCommand {
 
 pub fn validate_command(cmd: ChatCommand) -> Result<ChatCommand, &'static str> {
     match cmd {
-        ChatCommand::Send { text, tools } => {
+        ChatCommand::Send {
+            text,
+            tools,
+            auto_read,
+        } => {
             if text.is_empty() || text.len() > CHAT_MAX_BYTES {
                 return Err("消息长度需为 1–16384 字节");
             }
             if !text.chars().any(|c| !c.is_whitespace()) {
                 return Err("消息不能全为空白");
             }
-            Ok(ChatCommand::Send { text, tools })
+            if auto_read == Some(true) && !tools.unwrap_or(false) {
+                return Err("仅工具模式支持只读自动放行");
+            }
+            Ok(ChatCommand::Send {
+                text,
+                tools,
+                auto_read,
+            })
         }
         ChatCommand::Decision { id, allow } => {
             if !is_hex_id(&id) {
@@ -105,6 +123,22 @@ pub fn serialize_command(cmd: &ChatCommand) -> Result<String, &'static str> {
     Ok(line)
 }
 
+fn valid_usage(value: &Value) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    if obj.is_empty() {
+        return false;
+    }
+    obj.iter().all(|(k, v)| match k.as_str() {
+        "duration_ms" | "input_tokens" | "output_tokens" | "cache_read_tokens" => {
+            v.as_u64().is_some()
+        }
+        "cost_usd" => v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0),
+        _ => false,
+    })
+}
+
 fn valid_history(value: &Value) -> bool {
     let Some(role) = value.get("role").and_then(Value::as_str) else {
         return false;
@@ -115,27 +149,66 @@ fn valid_history(value: &Value) -> bool {
     match role {
         "user" => exact_keys(value, &["type", "role", "text"]),
         "assistant" => {
-            if exact_keys(value, &["type", "role", "text"]) {
-                return true;
-            }
-            if !exact_keys(value, &["type", "role", "text", "tools"]) {
+            if !allowed_keys(
+                value,
+                &["type", "role", "text"],
+                &["tools", "thinking", "usage"],
+            ) {
                 return false;
             }
-            let Some(tools) = value.get("tools").and_then(Value::as_array) else {
+            if let Some(thinking) = value.get("thinking")
+                && !thinking
+                    .as_str()
+                    .is_some_and(|s| s.len() <= MAX_HISTORY_THINKING_BYTES)
+            {
                 return false;
-            };
-            tools.len() <= MAX_HISTORY_TOOLS
-                && tools.iter().all(|item| {
-                    exact_keys(item, &["name", "status"])
-                        && item
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .is_some_and(valid_tool_name)
-                        && matches!(
-                            item.get("status").and_then(Value::as_str),
-                            Some("success" | "failed" | "denied")
-                        )
-                })
+            }
+            if let Some(usage) = value.get("usage")
+                && !valid_usage(usage)
+            {
+                return false;
+            }
+            if let Some(tools_val) = value.get("tools") {
+                let Some(tools) = tools_val.as_array() else {
+                    return false;
+                };
+                if tools.len() > MAX_HISTORY_TOOLS {
+                    return false;
+                }
+                for item in tools {
+                    if !allowed_keys(item, &["name", "status"], &["input", "output"]) {
+                        return false;
+                    }
+                    if !item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(valid_tool_name)
+                    {
+                        return false;
+                    }
+                    if !matches!(
+                        item.get("status").and_then(Value::as_str),
+                        Some("success" | "failed" | "denied")
+                    ) {
+                        return false;
+                    }
+                    if let Some(inp) = item.get("input")
+                        && !inp
+                            .as_str()
+                            .is_some_and(|s| s.len() <= MAX_HISTORY_TOOL_INPUT_BYTES)
+                    {
+                        return false;
+                    }
+                    if let Some(out) = item.get("output")
+                        && !out
+                            .as_str()
+                            .is_some_and(|s| s.len() <= MAX_HISTORY_TOOL_OUTPUT_BYTES)
+                    {
+                        return false;
+                    }
+                }
+            }
+            true
         }
         _ => false,
     }
@@ -218,7 +291,7 @@ pub fn validate_agent_line(line: &str) -> Option<AgentAction> {
                 && value.get("busy").is_some_and(Value::is_boolean)
         }
         "history" => valid_history(&value),
-        "user" | "delta" => {
+        "user" | "delta" | "thinking" => {
             exact_keys(&value, &["type", "text"])
                 && value.get("text").is_some_and(Value::is_string)
         }
@@ -226,7 +299,12 @@ pub fn validate_agent_line(line: &str) -> Option<AgentAction> {
             exact_keys(&value, &["type", "message"])
                 && value.get("message").is_some_and(Value::is_string)
         }
-        "done" | "reset" | "busy" => exact_keys(&value, &["type"]),
+        "done" => {
+            exact_keys(&value, &["type"])
+                || (exact_keys(&value, &["type", "usage"])
+                    && value.get("usage").is_some_and(valid_usage))
+        }
+        "reset" | "busy" => exact_keys(&value, &["type"]),
         "sessions" => valid_sessions(&value),
         "selected" => {
             exact_keys(&value, &["type", "id"])
@@ -239,4 +317,122 @@ pub fn validate_agent_line(line: &str) -> Option<AgentAction> {
         _ => false,
     };
     valid.then_some(AgentAction::Forward)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validates_auto_read_send_command() {
+        let ok = validate_command(ChatCommand::Send {
+            text: "hi".to_string(),
+            tools: Some(true),
+            auto_read: Some(true),
+        });
+        assert!(ok.is_ok());
+
+        let bad = validate_command(ChatCommand::Send {
+            text: "hi".to_string(),
+            tools: Some(false),
+            auto_read: Some(true),
+        });
+        assert!(bad.is_err());
+
+        let bad_omitted = validate_command(ChatCommand::Send {
+            text: "hi".to_string(),
+            tools: None,
+            auto_read: Some(true),
+        });
+        assert!(bad_omitted.is_err());
+    }
+
+    #[test]
+    fn validates_thinking_usage_and_rich_history_frames() {
+        assert_eq!(
+            validate_agent_line(&json!({"type": "thinking", "text": "let me check"}).to_string()),
+            Some(AgentAction::Forward)
+        );
+        assert_eq!(
+            validate_agent_line(&json!({"type": "thinking", "text": "x", "extra": 1}).to_string()),
+            None
+        );
+        assert_eq!(
+            validate_agent_line(&json!({"type": "done"}).to_string()),
+            Some(AgentAction::Forward)
+        );
+        assert_eq!(
+            validate_agent_line(
+                &json!({
+                    "type": "done",
+                    "usage": {"duration_ms": 1200, "input_tokens": 500, "output_tokens": 120, "cache_read_tokens": 300, "cost_usd": 0.012}
+                })
+                .to_string()
+            ),
+            Some(AgentAction::Forward)
+        );
+        assert_eq!(
+            validate_agent_line(&json!({"type": "done", "usage": {}}).to_string()),
+            None
+        );
+        assert_eq!(
+            validate_agent_line(&json!({"type": "done", "usage": {"cost_usd": -1.0}}).to_string()),
+            None
+        );
+        assert_eq!(
+            validate_agent_line(&json!({"type": "done", "tool": {}}).to_string()),
+            None
+        );
+        assert_eq!(
+            validate_agent_line(
+                &json!({
+                    "type": "history",
+                    "role": "assistant",
+                    "text": "done",
+                    "thinking": "step 1",
+                    "tools": [{"name": "Read", "status": "success", "input": "{\"file_path\":\"a.rs\"}", "output": "fn main() {}"}],
+                    "usage": {"duration_ms": 800, "output_tokens": 42}
+                })
+                .to_string()
+            ),
+            Some(AgentAction::Forward)
+        );
+        assert_eq!(
+            validate_agent_line(
+                &json!({
+                    "type": "history",
+                    "role": "assistant",
+                    "text": "legacy",
+                    "tools": [{"name": "Bash", "status": "failed"}]
+                })
+                .to_string()
+            ),
+            Some(AgentAction::Forward)
+        );
+        assert_eq!(
+            validate_agent_line(
+                &json!({
+                    "type": "history",
+                    "role": "assistant",
+                    "text": "bad",
+                    "extra": true
+                })
+                .to_string()
+            ),
+            None
+        );
+        assert_eq!(
+            validate_agent_line(
+                &json!({
+                    "type": "history",
+                    "role": "assistant",
+                    "text": "bad tool",
+                    "tools": [{"name": "Read", "status": "pending"}]
+                })
+                .to_string()
+            ),
+            None
+        );
+    }
 }

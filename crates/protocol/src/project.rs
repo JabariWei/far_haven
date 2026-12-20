@@ -1,5 +1,5 @@
 use crate::{
-    MAX_TEXT_BYTES,
+    MAX_COMMIT_MESSAGE_BYTES, MAX_TEXT_BYTES,
     path::{allowed_preview_port, valid_preview_http_path, valid_relative, valid_version},
 };
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,8 @@ pub enum ProjectRequest {
     GitStage { root: String, path: String },
     #[serde(rename = "git_unstage")]
     GitUnstage { root: String, path: String },
+    #[serde(rename = "git_commit")]
+    GitCommit { root: String, message: String },
     #[serde(rename = "preview_file")]
     PreviewFile { path: String },
     #[serde(rename = "preview_http")]
@@ -106,6 +108,18 @@ impl ProjectRequest {
                     return Err("路径无效");
                 }
             }
+            Self::GitCommit { root, message } => {
+                if !valid_relative(root, true) {
+                    return Err("路径无效");
+                }
+                let trimmed = message.trim();
+                if trimmed.is_empty()
+                    || trimmed.len() > MAX_COMMIT_MESSAGE_BYTES
+                    || trimmed.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+                {
+                    return Err("提交说明无效");
+                }
+            }
             Self::PreviewHttp { port, path } => {
                 if !allowed_preview_port(*port) {
                     return Err("预览端口不允许");
@@ -152,6 +166,7 @@ mod tests {
             json!({"op": "git_diff", "root": "", "path": "a.txt", "staged": false}),
             json!({"op": "git_stage", "root": "sub", "path": "a.txt"}),
             json!({"op": "git_unstage", "root": "sub", "path": "a.txt"}),
+            json!({"op": "git_commit", "root": "sub", "message": "feat: add commit"}),
             json!({"op": "preview_file", "path": "index.html"}),
             json!({"op": "preview_http", "port": 5173, "path": "/"}),
         ];
@@ -160,6 +175,8 @@ mod tests {
             let parsed = ProjectRequest::parse(&bytes).unwrap();
             assert_eq!(serde_json::to_value(parsed).unwrap(), case);
         }
+        assert!(ProjectRequest::parse(br#"{"op":"git_commit","root":"","message":"   "}"#).is_err());
+        assert!(ProjectRequest::parse(br#"{"op":"git_commit","root":"","message":"bad\u0000msg"}"#).is_err());
         assert!(ProjectRequest::parse(br#"{"op":"preview_http","port":3000,"path":"/"}"#).is_err());
         assert!(ProjectRequest::parse(br#"{"op":"read","path":".GIT/config"}"#).is_err());
         assert!(ProjectRequest::parse(br#"{"op":"list","path":"","extra":1}"#).is_err());

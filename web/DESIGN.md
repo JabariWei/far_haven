@@ -1645,22 +1645,32 @@ const submit = async () => {
 | App | src/App.vue | 登录、主题与会话；顶栏总高 60px，品牌图标与 favicon 共用 `docs/assets/farhaven.png`。两种状态均使用 `.brand-link`（`min-w-0`、`line-height: 1`），已登录仅加 `text-g-900`（无 `text-lg`）；未登录 `.login-topbar` 透明叠场景（`z-index: 3`），仅留左上品牌与右上 36px 圆形主题按钮。`main.login` 含 `<ServerArt :dark="dark" />` 与 `.login-stage`：桌面最大宽 1240px、两侧约 8vw，左文案中心约 45dvh + 椭圆文案暗晕，右卡片顶边约 50.5dvh、底边余量 32px；昼间径向+弱横向遮罩放松底部左侧，夜间轻遮罩且顶部 0.60→0.52@60px→0@128px；`<1024px` 单列，竖屏 ≥650px 时卡片顶边约 51dvh，375×460 极短屏紧凑且按钮留在首屏；`640–1023px` 横屏纵坐标同桌面、底边余量 24px，`640–767px` 窄横屏左右 16px/间距 16px/右栏 280px/卡片左右 16px（标题 22px、副文案 12px），≤480px 紧凑、≤400px 顶部 68px/卡片 margin-top 0/底部 12px；字号全部读 `--login-*` 排版变量 | 新增 |
 | ServerArt | src/ServerArt.vue | 登录页满屏昼夜浮岛背景：接收 `dark`，取本地 `src/assets/isles/day.webp` / `night.webp` 原画；由 `src/isles.ts` 驱动昼夜切换与 Canvas2D 局部动效，颜色取自 `src/assets/isles/palette.ts`；绝对定位铺满 `main.login`，不占文档流 | 新增 |
 | Workspace | src/Workspace.vue | 实例卡片与管理弹窗；就绪实例主按钮进入工作台 | 新增 |
-| Workbench | src/Workbench.vue | 按需加载的独立工作台外壳（hash `#/workbench/<实例名>`）：实例名、连接状态、实例信息刷新（不影响终端连接）、桌面入口、终端/对话/文件/Git/预览视图；用 `visualViewport.height` 适配手机软键盘，窄且矮（高度 ≤540px）时折叠品牌栏与次要信息、内边距 8px、仅保留返回 + 视图切换 + 内容区 | 新增 |
-| FilesPane | src/project/FilesPane.vue | 项目目录、文件操作和编辑区；窄屏在列表与编辑器之间切换 | 新增 |
-| CodeEditor | src/project/CodeEditor.vue | 文本编辑、保存状态和冲突处理 | 新增 |
-| GitPane | src/project/GitPane.vue | 仓库状态、工作区和暂存区差异及单文件操作 | 新增 |
+| Workbench | src/Workbench.vue | 全宽三区 IDE 工作台外壳（`#/workbench/<实例名>`）：左侧可折叠拖拽会话栏、中央 AI 对话主区、右侧/底部可停靠拖拽 Keep-Alive 辅助面板（文件/Git/预览/终端）；终端按需挂载节省 WS 槽位；`<1024px` 与 `visualViewport <= 540px` 退化为单区切换 + 会话抽屉 | 新增 |
+| WorkbenchDock | src/workbench/WorkbenchDock.vue | 可停靠（右侧/底部）的 Keep-Alive 辅助面板宿主，托管 `FilesPane`、`GitPane`、`PreviewPane`、`TerminalPane` | 新增 |
+| FilesPane | src/project/FilesPane.vue | 多级可折叠项目文件树（懒加载、过滤筛选、新建/重命名/删除弹窗）+ 嵌入多标签 `CodeEditor` | 升级 |
+| FileTreeItem | src/project/FileTreeItem.vue | 递归文件树节点组件（动态缩进、脏状态圆点、行内快捷操作） | 新增 |
+| CodeEditor | src/project/CodeEditor.vue | 基于 CodeMirror 6 的多标签代码编辑器（最多 12 标签、自动换行、查找替换、SHA-256 冲突弹窗与独立脏状态注册） | 升级 |
+| CodeMirrorSurface | src/project/codemirror/CodeMirrorSurface.vue | CodeMirror 6 编辑器封装（Compartment 语言/只读/换行切换、搜索面板、Ctrl/Cmd+S） | 新增 |
+| CodeMirrorTheme | src/project/codemirror/theme.ts | 纯 CSS 变量驱动的 CodeMirror 6 亮/暗主题，跟随 `html.dark` 自动切换 | 新增 |
+| GitPane | src/project/GitPane.vue | 仓库状态、全部暂存/取消暂存、差异预览、提交说明框（Ctrl/Cmd+Enter）与阶段二 `git_commit` 兼容提示 | 升级 |
 | PreviewPane | src/project/PreviewPane.vue | 项目文件与实例内开发服务的静态预览 | 新增 |
 | TerminalPane | src/TerminalPane.vue | 基于 `@xterm/xterm` + `@xterm/addon-fit` 的终端：槽位 1..4（当前槽号按实例存 sessionStorage）、辅助键行、退避重连、接管/退出/断线状态、结束确认 | 新增 |
-| ChatPane | src/ChatPane.vue | 对话视图；首次切入对话时挂载，用户消息保留纯文本，助手消息提供全文复制；空状态可展开本地示例 | 新增 |
-| ConversationMenu | src/ConversationMenu.vue | 对话标题和会话列表；切换、新建、重命名、清空及删除 | 新增 |
-| ToolEvent | src/ToolEvent.vue | 工具请求的完整参数、一次性批准或拒绝、折叠结果和执行状态 | 新增 |
-| MessageContent | src/content/MessageContent.vue | 流式与历史消息共用的 Markdown 排版；长表格局部滚动，窄屏优先给正文留宽 | 新增 |
+| ChatPane | src/ChatPane.vue | AI 对话工作区：消费共享 `useChatStream`，集成平滑弹簧跟随、长回复停在开头、空状态快捷引导、底部审批坞/队列条/输入框 | 升级 |
+| ChatSessionSidebar | src/chat/ChatSessionSidebar.vue | 左侧会话管理栏（筛选、新建、重命名、清空、删除与状态/重连控制），窄屏以抽屉形式展示 | 新增 |
+| ChatTurnView | src/chat/ChatTurnView.vue | 按轮次（Turn）组织的对话视图，整合用户气泡、思考块、活动折叠条与助手 Markdown 输出 | 新增 |
+| ChatActivityFold | src/chat/ChatActivityFold.vue | 阶段化工具分组（探索/修改/命令）与自动折叠条；运行中限高 6 项，回复开始后自动折成单行摘要 | 新增 |
+| ChatReasoningBlock | src/chat/ChatReasoningBlock.vue | 模型思考过程折叠块（流式自动展开，结束后收起为单行摘要，为阶段二预留） | 新增 |
+| ChatPermissionDock | src/chat/ChatPermissionDock.vue | 输入框上方悬浮审批坞：多请求队列点切换、120s 实时倒计时、滚动上翻自动折行与 `Alt+Enter`/`Alt+Backspace` 快捷键 | 新增 |
+| ChatQueueStrip | src/chat/ChatQueueStrip.vue | 回复期间的待发送消息队列条（支持上移、下移、放回编辑与移除） | 新增 |
+| ChatComposer | src/chat/ChatComposer.vue | 增强输入器：`@文件` 补全、`/` 工作台命令、`↑/↓` 历史回溯、大段粘贴折叠片段、发送/排队/停止单按钮态与双击 Esc 中止 | 新增 |
+| ToolEvent | src/ToolEvent.vue | 工具请求的完整参数、一次性批准或拒绝、折叠结果和执行状态；具备结构化预览时默认折叠原始 JSON，文件路径支持点击打开 | 升级 |
+| MessageContent | src/content/MessageContent.vue | 块级缓存与流式尾段防抖的 Markdown 排版（配合 `commitStreamedText` 与 `splitMarkdownBlocks`） | 升级 |
 | CodeBlock | src/content/CodeBlock.vue | 代码高亮、差异增删统计、复制与折叠，长行局部横向滚动 | 新增 |
 | DataBlock | src/content/DataBlock.vue | 只读卡片、指标、进度、表格和柱状图；可查看源码，不支持的内容回退为代码 | 新增 |
 | 终端协议 | src/terminal-protocol.ts | 终端帧校验、同源 WS 地址、输入帧分片（<64KiB、按字素切分）、尺寸与槽位夹取、退避计算 | 新增 |
 | 终端配色 | src/terminal/palette.ts | xterm 亮/暗主题（画布不解析 CSS 变量，颜色与 2.1 token 对齐） | 新增 |
 
-> 新增依赖：`@xterm/xterm@^6.0.0`、`@xterm/addon-fit@^0.11.0`、`markdown-it`、`highlight.js`（不引入新的 UI 库）。
+> 新增依赖：`@xterm/xterm@^6.0.0`、`@xterm/addon-fit@^0.11.0`、`markdown-it`、`highlight.js`、`@codemirror/state`、`@codemirror/view`、`@codemirror/commands`、`@codemirror/language`、`@codemirror/search`、`@lezer/highlight`、`@codemirror/lang-*`（不引入新的 UI 库）。
 
 ### 10.3 新增的 token
 
@@ -1695,6 +1705,8 @@ const submit = async () => {
 | 2026-12-19 | 登录页对比度与响应式收尾：`.login-copy` 增 `isolation: isolate` 与无边界椭圆暗晕（夜约 0.5、昼约 0.2）；日间主遮罩改径向 + 弱横向并放松底部左侧；顶栏 `z-index` 10→3；新增 `--login-slogan-size` 等响应式排版变量集中字号；横屏平板改用桌面纵坐标并保留 844×390 紧凑排布；单列竖屏 ≥650px 卡片顶边 51dvh，375×460 极短屏紧凑；已登录 `brand-link` 不附加 `min-w-0`；文档登记 `palette.ts` / `isles.ts` | App、tokens.css、DESIGN.md 7.5/10 章 |
 | 2026-12-19 | 登录页最终微调：`brand-link` 两态统一 `min-w-0` 与 `line-height: 1`，已登录不再加 `text-lg`；卡片底边余量对齐 stage（桌面 32px、横屏平板 24px）；横屏平板断点 768→640，新增 640–767 窄横屏（左右/间距 16px、右栏 280px、标题 22px、副文案 12px、卡片左右 16px）与 ≤400px 超矮横屏（顶部 68px、卡片上边距 0、底部 12px），覆盖 667×375、740×360、844×390；夜间顶部遮罩 60px 内加强至 0.60→0.52 并在 128px 归零，狭屏叠加同款顶部保护层 | App、tokens.css、DESIGN.md 7.5/10 章 |
 | 2026-12-19 | 品牌图标更换为夜色浮岛插画：重生成 `docs/assets/farhaven.png`（512×512 圆角透明底）与 `docs/assets/farhaven.ico`（256/128/64/48/32/16），提亮浮岛主体、加深夜空并强化窗灯/灯笼/水晶辉光以提升小尺寸对比度；重建 Web 面板后顶栏品牌图标、favicon、项目主页与 macOS 启动器图标同步更新 | docs/assets/farhaven.png、docs/assets/farhaven.ico、web/dist |
+| 2026-12-20 | 工作台阶段一全面升级（复用 OpenChamber 流式引擎与交互架构，适配 Art Design Pro 设计体系）：升级全宽三区 IDE 布局（左会话栏 + 中央对话 + 右/底可停靠辅助面板）；引入 50ms 帧合并、自动退避重连、块级缓存 Markdown、弹簧平滑滚动与长回复停在开头、阶段化工具折叠、悬浮审批坞（含快捷键与倒计时）、排队消息与 `@文件`/`/` 命令输入框；文件面板升级为多级树 + CodeMirror 6 多标签编辑器，Git 面板新增全部暂存/取消暂存与提交框；`App.vue` 退出确认改用 `ElDialog` | Workbench、WorkbenchDock、ChatPane、chat/*、ToolEvent、MessageContent、markdown、FilesPane、FileTreeItem、CodeEditor、codemirror/*、GitPane、App |
+| 2026-12-20 | 工作台阶段二前后端联调升级：`goldcage-protocol`/`server`/`agent` 新增 `thinking` 思考流、`auto_read` 只读工具免审（仅 `Read`/`Glob`/`Grep`）、富结构化工具历史持久化与 60 KiB 渐进降级、`done.usage` 用量遥测、多段回复 `\n\n` 拼接修复及加固 `git_commit`（无钩子/无 GPG 签名/过滤器拦截/回退作者）；前端接入「只读免审」开关、思考流、历史 Diff/输出回放、耗时与 Token 展示以及短哈希提交提示 | crates/protocol、crates/server、crates/agent、chat-protocol、useChatStream、ChatComposer、ChatTurnView、useGitPane |
 
 ---
 

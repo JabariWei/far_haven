@@ -13,12 +13,17 @@ pub const CHAT_MAX_BYTES: usize = 16384;
 pub const MAX_TITLE_CHARS: usize = 60;
 pub const MAX_SESSIONS: usize = 24;
 pub const MAX_HISTORY_TOOLS: usize = 32;
+pub const MAX_HISTORY_THINKING_BYTES: usize = 12 * 1024;
+pub const MAX_HISTORY_TOOL_INPUT_BYTES: usize = 4 * 1024;
+pub const MAX_HISTORY_TOOL_OUTPUT_BYTES: usize = 4 * 1024;
+pub const MAX_COMMIT_MESSAGE_BYTES: usize = 4096;
 pub const MAX_TOOL_INPUT_BYTES: usize = 12 * 1024;
 pub const MAX_TOOL_OUTPUT_BYTES: usize = 8 * 1024;
 pub const MAX_TOOL_EVENT_BYTES: usize = 16384;
 pub const MAX_AGENT_EVENT_BYTES: usize = 60 * 1024;
 pub const SESSION_ID_LEN: usize = 32;
 pub const TOOL_NAMES: [&str; 6] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
+pub const READ_ONLY_TOOLS: [&str; 3] = ["Read", "Glob", "Grep"];
 pub const ALLOWED_PREVIEW_PORTS: [u16; 11] = [
     3001, 4000, 4173, 5000, 5173, 5174, 8000, 8001, 8080, 8081, 8888,
 ];
@@ -35,6 +40,23 @@ pub(crate) fn exact_keys(value: &serde_json::Value, keys: &[&str]) -> bool {
         .is_some_and(|obj| obj.len() == keys.len() && keys.iter().all(|k| obj.contains_key(*k)))
 }
 
+pub(crate) fn allowed_keys(
+    value: &serde_json::Value,
+    required: &[&str],
+    optional: &[&str],
+) -> bool {
+    value.as_object().is_some_and(|obj| {
+        required.iter().all(|k| obj.contains_key(*k))
+            && obj
+                .keys()
+                .all(|k| required.contains(&k.as_str()) || optional.contains(&k.as_str()))
+    })
+}
+
 pub(crate) fn valid_tool_name(name: &str) -> bool {
     TOOL_NAMES.contains(&name)
+}
+
+pub fn is_read_only_tool(name: &str) -> bool {
+    READ_ONLY_TOOLS.contains(&name)
 }

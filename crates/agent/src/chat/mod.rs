@@ -4,7 +4,8 @@ mod tools;
 
 use crate::fs_safe;
 use goldcage_protocol::{
-    CHAT_MAX_BYTES, MAX_HISTORY_TOOLS, MAX_SESSIONS, TOOL_NAMES,
+    CHAT_MAX_BYTES, MAX_HISTORY_THINKING_BYTES, MAX_HISTORY_TOOL_INPUT_BYTES,
+    MAX_HISTORY_TOOL_OUTPUT_BYTES, MAX_HISTORY_TOOLS, MAX_SESSIONS, TOOL_NAMES,
     chat::{ChatCommand, validate_command},
     path::{clean_title, is_session_id},
 };
@@ -27,9 +28,11 @@ const MAX_STDIN_LINE: usize = 256 * 1024;
 const CLI_MAX_LINE: usize = 4 * 1024 * 1024;
 const STDERR_TAIL_BYTES: usize = 8192;
 const HISTORY_LINE_LIMIT: usize = 48 * 1024;
+const HISTORY_THINKING_LIMIT: usize = 8 * 1024;
 const HISTORY_MAX_MESSAGES: usize = 40;
-const HISTORY_MAX_TOTAL_BYTES: usize = 192 * 1024;
+const HISTORY_MAX_TOTAL_BYTES: usize = 384 * 1024;
 const ANSWER_MAX_BYTES: usize = 1024 * 1024;
+const THINKING_MAX_BYTES: usize = 256 * 1024;
 
 const ERR_CANCEL: &str = "已停止生成。";
 const ERR_TIMEOUT: &str = "回答超时，已停止生成。";
@@ -106,14 +109,46 @@ struct SessionIndex {
 struct HistoryTool {
     name: String,
     status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output: Option<String>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct UsageStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cost_usd: Option<f64>,
+}
+
+impl UsageStats {
+    fn is_empty(&self) -> bool {
+        self.duration_ms.is_none()
+            && self.input_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.cache_read_tokens.is_none()
+            && self.cost_usd.is_none()
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 struct HistoryItem {
     role: String,
     text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<HistoryTool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thinking: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage: Option<UsageStats>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -155,6 +190,20 @@ fn truncate_text(text: &str, max_bytes: usize, suffix: &str) -> String {
     format!("{}{suffix}", &text[..end])
 }
 
+fn history_item_bytes(m: &HistoryItem) -> usize {
+    let tools_bytes: usize = m.tools.as_ref().map_or(0, |list| {
+        list.iter()
+            .map(|t| {
+                t.name.len()
+                    + t.status.len()
+                    + t.input.as_deref().map_or(0, str::len)
+                    + t.output.as_deref().map_or(0, str::len)
+            })
+            .sum()
+    });
+    m.text.len() + m.thinking.as_deref().map_or(0, str::len) + tools_bytes
+}
+
 fn trim_history(mut history: Vec<HistoryItem>) -> Vec<HistoryItem> {
     while history.len() > HISTORY_MAX_MESSAGES {
         if history.len() >= 2 {
@@ -164,7 +213,7 @@ fn trim_history(mut history: Vec<HistoryItem>) -> Vec<HistoryItem> {
         }
     }
     loop {
-        let total: usize = history.iter().map(|m| m.text.len()).sum();
+        let total: usize = history.iter().map(history_item_bytes).sum();
         if total <= HISTORY_MAX_TOTAL_BYTES || history.is_empty() {
             break;
         }
@@ -178,6 +227,56 @@ fn trim_history(mut history: Vec<HistoryItem>) -> Vec<HistoryItem> {
         history.remove(0);
     }
     history
+}
+
+fn extract_usage(obj: &Value) -> Option<UsageStats> {
+    let duration_ms = obj.get("duration_ms").and_then(Value::as_u64);
+    let usage_obj = obj.get("usage");
+    let input_tokens = usage_obj
+        .and_then(|u| u.get("input_tokens"))
+        .and_then(Value::as_u64);
+    let output_tokens = usage_obj
+        .and_then(|u| u.get("output_tokens"))
+        .and_then(Value::as_u64);
+    let cache_read_tokens = usage_obj
+        .and_then(|u| u.get("cache_read_input_tokens"))
+        .and_then(Value::as_u64);
+    let cost_usd = obj
+        .get("total_cost_usd")
+        .or_else(|| obj.get("cost_usd"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0);
+    let stats = UsageStats {
+        duration_ms,
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cost_usd,
+    };
+    (!stats.is_empty()).then_some(stats)
+}
+
+fn sanitize_usage(stats: &UsageStats) -> Option<Value> {
+    let mut map = serde_json::Map::new();
+    if let Some(v) = stats.duration_ms {
+        map.insert("duration_ms".to_string(), json!(v));
+    }
+    if let Some(v) = stats.input_tokens {
+        map.insert("input_tokens".to_string(), json!(v));
+    }
+    if let Some(v) = stats.output_tokens {
+        map.insert("output_tokens".to_string(), json!(v));
+    }
+    if let Some(v) = stats.cache_read_tokens {
+        map.insert("cache_read_tokens".to_string(), json!(v));
+    }
+    if let Some(v) = stats.cost_usd
+        && v.is_finite()
+        && v >= 0.0
+    {
+        map.insert("cost_usd".to_string(), json!(v));
+    }
+    (!map.is_empty()).then_some(Value::Object(map))
 }
 
 fn classify_error(raw: &str, fallback: &'static str) -> &'static str {
@@ -322,6 +421,9 @@ struct Turn {
     streamed: String,
     assistant_texts: Vec<String>,
     answer_bytes: usize,
+    thinking_streamed: String,
+    thinking_bytes: usize,
+    assistant_thinkings: Vec<String>,
     init_sid: Option<String>,
     last_sid: Option<String>,
     stderr_tail: Arc<Mutex<Vec<u8>>>,
@@ -499,40 +601,105 @@ impl Agent {
     }
 
     fn emit_history(&self, st: &ChatState) {
+        let fits = |val: &Value| {
+            serde_json::to_vec(val).is_ok_and(|b| b.len() + 1 <= MAX_LINE_BYTES)
+        };
         for item in &st.history {
             if item.role == "assistant" {
-                if let Some(ref tools) = item.tools
-                    && !tools.is_empty()
-                {
-                    let clean_tools: Vec<Value> = tools
-                        .iter()
-                        .filter(|t| {
-                            TOOL_NAMES.contains(&t.name.as_str())
-                                && matches!(t.status.as_str(), "success" | "failed" | "denied")
-                        })
-                        .take(MAX_HISTORY_TOOLS)
-                        .map(|t| json!({"name": t.name, "status": t.status}))
-                        .collect();
-                    if !clean_tools.is_empty() {
-                        self.out.send(&json!({
-                            "type": "history",
-                            "role": "assistant",
-                            "text": item.text,
-                            "tools": clean_tools,
-                        }));
-                        continue;
+                let mut text = truncate_text(&item.text, HISTORY_LINE_LIMIT, "…（已截断）");
+                let mut thinking = item
+                    .thinking
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| truncate_text(s, MAX_HISTORY_THINKING_BYTES, "…（已截断）"));
+                let usage = item.usage.as_ref().and_then(sanitize_usage);
+                let mut tools: Vec<Value> = item
+                    .tools
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter(|t| {
+                        TOOL_NAMES.contains(&t.name.as_str())
+                            && matches!(t.status.as_str(), "success" | "failed" | "denied")
+                    })
+                    .take(MAX_HISTORY_TOOLS)
+                    .map(|t| {
+                        let mut obj = json!({"name": t.name, "status": t.status});
+                        if let Some(ref inp) = t.input
+                            && !inp.is_empty()
+                        {
+                            obj["input"] = json!(truncate_text(
+                                inp,
+                                MAX_HISTORY_TOOL_INPUT_BYTES,
+                                "…（已截断）"
+                            ));
+                        }
+                        if let Some(ref out) = t.output
+                            && !out.is_empty()
+                        {
+                            obj["output"] = json!(truncate_text(
+                                out,
+                                MAX_HISTORY_TOOL_OUTPUT_BYTES,
+                                "…（已截断）"
+                            ));
+                        }
+                        obj
+                    })
+                    .collect();
+
+                let build_frame = |text: &str,
+                                   thinking: &Option<String>,
+                                   tools: &[Value],
+                                   usage: &Option<Value>| {
+                    let mut frame = json!({
+                        "type": "history",
+                        "role": "assistant",
+                        "text": text,
+                    });
+                    if let Some(th) = thinking {
+                        frame["thinking"] = json!(th);
                     }
+                    if !tools.is_empty() {
+                        frame["tools"] = Value::Array(tools.to_vec());
+                    }
+                    if let Some(u) = usage {
+                        frame["usage"] = u.clone();
+                    }
+                    frame
+                };
+
+                let mut frame = build_frame(&text, &thinking, &tools, &usage);
+                if !fits(&frame) {
+                    for t in &mut tools {
+                        if let Some(m) = t.as_object_mut() {
+                            m.remove("output");
+                        }
+                    }
+                    frame = build_frame(&text, &thinking, &tools, &usage);
                 }
-                self.out.send(&json!({
-                    "type": "history",
-                    "role": "assistant",
-                    "text": item.text,
-                }));
+                if !fits(&frame) {
+                    for t in &mut tools {
+                        if let Some(m) = t.as_object_mut() {
+                            m.remove("input");
+                        }
+                    }
+                    frame = build_frame(&text, &thinking, &tools, &usage);
+                }
+                if !fits(&frame) {
+                    thinking = None;
+                    frame = build_frame(&text, &thinking, &tools, &usage);
+                }
+                if !fits(&frame) {
+                    let cap = MAX_LINE_BYTES.saturating_sub(4096);
+                    text = truncate_text(&text, cap, "…（已截断）");
+                    frame = build_frame(&text, &thinking, &tools, &usage);
+                }
+                self.out.send(&frame);
             } else {
                 self.out.send(&json!({
                     "type": "history",
                     "role": "user",
-                    "text": item.text,
+                    "text": truncate_text(&item.text, HISTORY_LINE_LIMIT, "…（已截断）"),
                 }));
             }
         }
@@ -654,7 +821,13 @@ impl Agent {
         cmd
     }
 
-    fn cmd_send(&mut self, text: String, with_tools: bool, tx: &mpsc::Sender<Event>) {
+    fn cmd_send(
+        &mut self,
+        text: String,
+        with_tools: bool,
+        auto_read: bool,
+        tx: &mpsc::Sender<Event>,
+    ) {
         if self.turn.is_some() {
             self.out.send(&json!({"type": "busy"}));
             return;
@@ -710,6 +883,7 @@ impl Agent {
             let out_ref = Arc::clone(&self.out);
             let mut bridge = tools::Tools::new(
                 stdin,
+                auto_read,
                 Arc::new(move |val| {
                     out_ref.send(val);
                 }),
@@ -797,6 +971,9 @@ impl Agent {
             streamed: String::new(),
             assistant_texts: Vec::new(),
             answer_bytes: 0,
+            thinking_streamed: String::new(),
+            thinking_bytes: 0,
+            assistant_thinkings: Vec::new(),
             init_sid: None,
             last_sid: None,
             stderr_tail,
@@ -850,31 +1027,49 @@ impl Agent {
                 let ev = obj.get("event");
                 if ev.and_then(|e| e.get("type")).and_then(Value::as_str)
                     == Some("content_block_delta")
-                    && ev
-                        .and_then(|e| e.get("delta"))
-                        .and_then(|d| d.get("type"))
-                        .and_then(Value::as_str)
-                        == Some("text_delta")
-                    && let Some(delta) = ev
-                        .and_then(|e| e.get("delta"))
-                        .and_then(|d| d.get("text"))
-                        .and_then(Value::as_str)
-                    && !delta.is_empty()
                 {
-                    let rem = ANSWER_MAX_BYTES.saturating_sub(turn.answer_bytes);
-                    if rem > 0 {
-                        let clipped = if delta.len() > rem {
-                            let mut e = rem;
-                            while e > 0 && !delta.is_char_boundary(e) {
-                                e -= 1;
-                            }
-                            &delta[..e]
-                        } else {
-                            delta
-                        };
-                        turn.answer_bytes += clipped.len();
-                        turn.streamed.push_str(clipped);
-                        self.out.send_chunked_text("delta", clipped);
+                    let delta_obj = ev.and_then(|e| e.get("delta"));
+                    let delta_type = delta_obj.and_then(|d| d.get("type")).and_then(Value::as_str);
+                    if delta_type == Some("text_delta")
+                        && let Some(delta) =
+                            delta_obj.and_then(|d| d.get("text")).and_then(Value::as_str)
+                        && !delta.is_empty()
+                    {
+                        let rem = ANSWER_MAX_BYTES.saturating_sub(turn.answer_bytes);
+                        if rem > 0 {
+                            let clipped = if delta.len() > rem {
+                                let mut e = rem;
+                                while e > 0 && !delta.is_char_boundary(e) {
+                                    e -= 1;
+                                }
+                                &delta[..e]
+                            } else {
+                                delta
+                            };
+                            turn.answer_bytes += clipped.len();
+                            turn.streamed.push_str(clipped);
+                            self.out.send_chunked_text("delta", clipped);
+                        }
+                    } else if delta_type == Some("thinking_delta")
+                        && let Some(thinking) =
+                            delta_obj.and_then(|d| d.get("thinking")).and_then(Value::as_str)
+                        && !thinking.is_empty()
+                    {
+                        let rem = THINKING_MAX_BYTES.saturating_sub(turn.thinking_bytes);
+                        if rem > 0 {
+                            let clipped = if thinking.len() > rem {
+                                let mut e = rem;
+                                while e > 0 && !thinking.is_char_boundary(e) {
+                                    e -= 1;
+                                }
+                                &thinking[..e]
+                            } else {
+                                thinking
+                            };
+                            turn.thinking_bytes += clipped.len();
+                            turn.thinking_streamed.push_str(clipped);
+                            self.out.send_chunked_text("thinking", clipped);
+                        }
                     }
                 }
             }
@@ -885,10 +1080,20 @@ impl Agent {
                     .and_then(Value::as_array)
                 {
                     for block in content {
-                        if block.get("type").and_then(Value::as_str) == Some("text")
-                            && let Some(t) = block.get("text").and_then(Value::as_str)
-                        {
-                            turn.assistant_texts.push(t.to_string());
+                        match block.get("type").and_then(Value::as_str) {
+                            Some("text") => {
+                                if let Some(t) = block.get("text").and_then(Value::as_str) {
+                                    turn.assistant_texts.push(t.to_string());
+                                }
+                            }
+                            Some("thinking") => {
+                                if let Some(t) = block.get("thinking").and_then(Value::as_str)
+                                    && !t.is_empty()
+                                {
+                                    turn.assistant_thinkings.push(t.to_string());
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -912,13 +1117,13 @@ impl Agent {
             .tools
             .as_ref()
             .map(|tb| {
-                tb.summary()
+                tb.detailed_summary()
                     .into_iter()
-                    .filter_map(|v| {
-                        Some(HistoryTool {
-                            name: v.get("name")?.as_str()?.to_string(),
-                            status: v.get("status")?.as_str()?.to_string(),
-                        })
+                    .map(|r| HistoryTool {
+                        name: r.name,
+                        status: r.status,
+                        input: r.input,
+                        output: r.output,
                     })
                     .collect()
             })
@@ -951,7 +1156,12 @@ impl Agent {
             return;
         }
         let full = if !turn.assistant_texts.is_empty() {
-            turn.assistant_texts.join("")
+            turn.assistant_texts
+                .iter()
+                .filter(|s| !s.is_empty())
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("\n\n")
         } else {
             obj.get("result")
                 .and_then(Value::as_str)
@@ -969,7 +1179,21 @@ impl Agent {
             }
             full
         };
-        if final_text.is_empty() && summary_tools.is_empty() {
+        let full_thinking = if !turn.assistant_thinkings.is_empty() {
+            turn.assistant_thinkings
+                .iter()
+                .filter(|s| !s.is_empty())
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        } else {
+            turn.thinking_streamed.clone()
+        };
+        if turn.thinking_streamed.is_empty() && !full_thinking.is_empty() {
+            self.out.send_chunked_text("thinking", &full_thinking);
+        }
+        let usage = extract_usage(&obj);
+        if final_text.is_empty() && summary_tools.is_empty() && full_thinking.is_empty() {
             kill_child_group(&mut turn.proc, Some(Duration::from_millis(500)));
             drop(turn.lock_fd);
             self.out.send(&json!({"type": "error", "message": ERR_EMPTY}));
@@ -991,11 +1215,16 @@ impl Agent {
             role: "user".to_string(),
             text: truncate_text(&turn.user_text, HISTORY_LINE_LIMIT, "…（已截断）"),
             tools: None,
+            thinking: None,
+            usage: None,
         });
         st.history.push(HistoryItem {
             role: "assistant".to_string(),
             text: truncate_text(&final_text, HISTORY_LINE_LIMIT, "…（已截断）"),
             tools: (!summary_tools.is_empty()).then_some(summary_tools),
+            thinking: (!full_thinking.is_empty())
+                .then(|| truncate_text(&full_thinking, HISTORY_THINKING_LIMIT, "…（已截断）")),
+            usage: usage.clone(),
         });
         st.history = trim_history(st.history);
         let save_ok = self.write_state(&self.session, &st).is_ok();
@@ -1006,7 +1235,13 @@ impl Agent {
         kill_child_group(&mut turn.proc, Some(Duration::from_secs(1)));
         drop(turn.lock_fd);
         if save_ok {
-            self.out.send(&json!({"type": "done"}));
+            if let Some(ref u) = usage
+                && let Some(u_val) = sanitize_usage(u)
+            {
+                self.out.send(&json!({"type": "done", "usage": u_val}));
+            } else {
+                self.out.send(&json!({"type": "done"}));
+            }
         } else {
             self.out.send(&json!({"type": "error", "message": ERR_STATE}));
         }
@@ -1174,9 +1409,14 @@ impl Agent {
             return;
         };
         match cmd {
-            ChatCommand::Send { text, tools } => {
+            ChatCommand::Send {
+                text,
+                tools,
+                auto_read,
+            } => {
                 if text.len() <= CHAT_MAX_BYTES {
-                    self.cmd_send(text, tools.unwrap_or(false), tx);
+                    let use_tools = tools.unwrap_or(false);
+                    self.cmd_send(text, use_tools, use_tools && auto_read.unwrap_or(false), tx);
                 }
             }
             ChatCommand::Cancel => {

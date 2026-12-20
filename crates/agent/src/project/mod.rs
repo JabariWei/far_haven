@@ -36,6 +36,7 @@ pub fn handle(req: ProjectRequest) -> Value {
         ProjectRequest::GitDiff { root, path, staged } => git::op_diff(&root, &path, staged),
         ProjectRequest::GitStage { root, path } => git::op_stage(&root, &path),
         ProjectRequest::GitUnstage { root, path } => git::op_unstage(&root, &path),
+        ProjectRequest::GitCommit { root, message } => git::op_commit(&root, &message),
         ProjectRequest::PreviewFile { path } => preview::op_file(&path),
         ProjectRequest::PreviewHttp { port, path } => preview::op_http(port, &path),
     };

@@ -2,7 +2,8 @@
 
 use crate::fs_safe;
 use goldcage_protocol::{
-    MAX_AGENT_EVENT_BYTES, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, TOOL_NAMES,
+    MAX_AGENT_EVENT_BYTES, MAX_HISTORY_TOOL_INPUT_BYTES, MAX_HISTORY_TOOL_OUTPUT_BYTES,
+    MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, TOOL_NAMES, is_read_only_tool,
     path::is_hex_id,
 };
 use serde_json::{Value, json};
@@ -117,12 +118,21 @@ impl Drop for PipeWriter {
     }
 }
 
+#[derive(Clone)]
+pub struct HistoryToolRecord {
+    pub name: String,
+    pub status: String,
+    pub input: Option<String>,
+    pub output: Option<String>,
+}
+
 struct ToolRecord {
     token: String,
     request_id: String,
     tool_use_id: String,
     name: String,
     input_json: String,
+    output: String,
     status: &'static str,
     allowed: bool,
     created_at: Instant,
@@ -137,6 +147,7 @@ struct ObservedTool {
 pub struct Tools {
     writer: PipeWriter,
     emit: Arc<dyn Fn(&Value) + Send + Sync>,
+    auto_read: bool,
     active: bool,
     halted: bool,
     cards_emitted: usize,
@@ -263,10 +274,11 @@ fn extract_result_text(block: &Value) -> String {
 }
 
 impl Tools {
-    pub fn new(stdin: ChildStdin, emit: Arc<dyn Fn(&Value) + Send + Sync>) -> Self {
+    pub fn new(stdin: ChildStdin, auto_read: bool, emit: Arc<dyn Fn(&Value) + Send + Sync>) -> Self {
         Self {
             writer: PipeWriter::new(stdin),
             emit,
+            auto_read,
             active: false,
             halted: false,
             cards_emitted: 0,
@@ -386,13 +398,28 @@ impl Tools {
         }
     }
 
-    pub fn summary(&self) -> Vec<Value> {
+    pub fn detailed_summary(&self) -> Vec<HistoryToolRecord> {
         let mut out = Vec::new();
         for tok in &self.order {
             if let Some(rec) = self.by_token.get(tok)
                 && matches!(rec.status, "success" | "failed" | "denied")
             {
-                out.push(json!({"name": rec.name, "status": rec.status}));
+                let input = if rec.input_json.is_empty() {
+                    None
+                } else {
+                    Some(truncate_utf8(&rec.input_json, MAX_HISTORY_TOOL_INPUT_BYTES))
+                };
+                let output = if rec.output.is_empty() {
+                    None
+                } else {
+                    Some(truncate_utf8(&rec.output, MAX_HISTORY_TOOL_OUTPUT_BYTES))
+                };
+                out.push(HistoryToolRecord {
+                    name: rec.name.clone(),
+                    status: rec.status.to_string(),
+                    input,
+                    output,
+                });
                 if out.len() >= MAX_PER_TURN {
                     break;
                 }
@@ -461,6 +488,7 @@ impl Tools {
     fn finish_token(&mut self, token: &str, status: &'static str, output: &str) {
         let (name, input_json) = if let Some(rec) = self.by_token.get_mut(token) {
             rec.status = status;
+            rec.output = truncate_utf8(output, MAX_HISTORY_TOOL_OUTPUT_BYTES);
             (rec.name.clone(), rec.input_json.clone())
         } else {
             return;
@@ -538,6 +566,7 @@ impl Tools {
                     tool_use_id: tool_use_id.to_string(),
                     name: tool_name.to_string(),
                     input_json: input_json.clone(),
+                    output: String::new(),
                     status: "denied",
                     allowed: false,
                     created_at: Instant::now(),
@@ -545,6 +574,41 @@ impl Tools {
             );
             self.send_deny(rid, msg);
             self.emit_tool(&tok, tool_name, "denied", &input_json, msg);
+            return;
+        }
+
+        if self.auto_read && is_read_only_tool(tool_name) {
+            let frame = json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": rid,
+                    "response": {
+                        "behavior": "allow",
+                        "updatedInput": Value::Object(input_obj.clone()),
+                        "toolUseID": tool_use_id
+                    }
+                }
+            });
+            self.by_token.insert(
+                tok.clone(),
+                ToolRecord {
+                    token: tok.clone(),
+                    request_id: rid.to_string(),
+                    tool_use_id: tool_use_id.to_string(),
+                    name: tool_name.to_string(),
+                    input_json: input_json.clone(),
+                    output: String::new(),
+                    status: "running",
+                    allowed: true,
+                    created_at: Instant::now(),
+                },
+            );
+            if !self.writer.send_json(&frame) {
+                self.finish_token(&tok, "failed", "向工具发送审批结果失败。");
+            } else {
+                self.emit_tool(&tok, tool_name, "running", &input_json, "");
+            }
             return;
         }
 
@@ -556,6 +620,7 @@ impl Tools {
                 tool_use_id: tool_use_id.to_string(),
                 name: tool_name.to_string(),
                 input_json: input_json.clone(),
+                output: String::new(),
                 status: "pending",
                 allowed: false,
                 created_at: Instant::now(),
@@ -631,6 +696,7 @@ impl Tools {
                 tool_use_id: tuid.to_string(),
                 name: name.to_string(),
                 input_json: input_json.to_string(),
+                output: truncate_utf8(err_text, MAX_HISTORY_TOOL_OUTPUT_BYTES),
                 status: "failed",
                 allowed: false,
                 created_at: Instant::now(),
