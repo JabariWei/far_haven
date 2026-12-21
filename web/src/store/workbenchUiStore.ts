@@ -2,10 +2,11 @@ import { create } from 'zustand'
 
 export type DockTab = 'status' | 'files' | 'git' | 'preview' | 'terminal'
 export type DockPosition = 'right' | 'bottom'
+export type SettingsTab = 'general' | 'appearance' | 'chat' | 'engines' | 'workspace'
 
-export const SIDEBAR_MIN = 200
-export const SIDEBAR_MAX = 360
-export const RIGHT_DOCK_MIN = 320
+export const SIDEBAR_MIN = 220
+export const SIDEBAR_MAX = 380
+export const RIGHT_DOCK_MIN = 340
 export const RIGHT_DOCK_MAX = 960
 export const BOTTOM_DOCK_MIN = 200
 export const BOTTOM_DOCK_MAX = 640
@@ -16,24 +17,28 @@ interface PersistedLayout {
   sidebarOpen: boolean
   sidebarWidth: number
   dockOpen: boolean
+  dockExpanded: boolean
   dockPosition: DockPosition
   dockTab: DockTab
   dockRightWidth: number
   dockBottomHeight: number
   expandReasoningWhileStreaming: boolean
   codeBlockLineWrap: boolean
+  pinnedSessionIds: string[]
 }
 
 const DEFAULT_LAYOUT: PersistedLayout = {
   sidebarOpen: true,
-  sidebarWidth: 248,
-  dockOpen: true,
+  sidebarWidth: 268,
+  dockOpen: false,
+  dockExpanded: false,
   dockPosition: 'right',
   dockTab: 'status',
-  dockRightWidth: 420,
+  dockRightWidth: 460,
   dockBottomHeight: 280,
   expandReasoningWhileStreaming: true,
-  codeBlockLineWrap: false
+  codeBlockLineWrap: false,
+  pinnedSessionIds: []
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -60,6 +65,10 @@ function loadLayout(): PersistedLayout {
           ? clamp(parsed.sidebarWidth, SIDEBAR_MIN, SIDEBAR_MAX)
           : DEFAULT_LAYOUT.sidebarWidth,
       dockOpen: typeof parsed.dockOpen === 'boolean' ? parsed.dockOpen : DEFAULT_LAYOUT.dockOpen,
+      dockExpanded:
+        typeof parsed.dockExpanded === 'boolean'
+          ? parsed.dockExpanded
+          : DEFAULT_LAYOUT.dockExpanded,
       dockPosition: parsed.dockPosition === 'bottom' ? 'bottom' : 'right',
       dockTab: tab,
       dockRightWidth:
@@ -77,7 +86,10 @@ function loadLayout(): PersistedLayout {
       codeBlockLineWrap:
         typeof parsed.codeBlockLineWrap === 'boolean'
           ? parsed.codeBlockLineWrap
-          : DEFAULT_LAYOUT.codeBlockLineWrap
+          : DEFAULT_LAYOUT.codeBlockLineWrap,
+      pinnedSessionIds: Array.isArray(parsed.pinnedSessionIds)
+        ? parsed.pinnedSessionIds.filter((id): id is string => typeof id === 'string')
+        : DEFAULT_LAYOUT.pinnedSessionIds
     }
   } catch {
     return DEFAULT_LAYOUT
@@ -90,12 +102,14 @@ function saveLayout(state: PersistedLayout): void {
       sidebarOpen: state.sidebarOpen,
       sidebarWidth: state.sidebarWidth,
       dockOpen: state.dockOpen,
+      dockExpanded: state.dockExpanded,
       dockPosition: state.dockPosition,
       dockTab: state.dockTab,
       dockRightWidth: state.dockRightWidth,
       dockBottomHeight: state.dockBottomHeight,
       expandReasoningWhileStreaming: state.expandReasoningWhileStreaming,
-      codeBlockLineWrap: state.codeBlockLineWrap
+      codeBlockLineWrap: state.codeBlockLineWrap,
+      pinnedSessionIds: state.pinnedSessionIds
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
   } catch {
@@ -105,10 +119,14 @@ function saveLayout(state: PersistedLayout): void {
 
 interface WorkbenchUiStoreState extends PersistedLayout {
   commandPaletteOpen: boolean
+  settingsOpen: boolean
+  settingsTab: SettingsTab
   setSidebarOpen: (open: boolean) => void
   toggleSidebar: () => void
   setSidebarWidth: (width: number) => void
   setDockOpen: (open: boolean) => void
+  setDockExpanded: (expanded: boolean) => void
+  toggleDockExpanded: () => void
   setDockPosition: (position: DockPosition) => void
   toggleDockPosition: () => void
   setDockTab: (tab: DockTab, toggleIfActive?: boolean) => void
@@ -116,8 +134,11 @@ interface WorkbenchUiStoreState extends PersistedLayout {
   setDockBottomHeight: (height: number) => void
   setExpandReasoningWhileStreaming: (enabled: boolean) => void
   setCodeBlockLineWrap: (enabled: boolean) => void
+  togglePinSession: (id: string) => void
+  resetLayout: () => void
   setCommandPaletteOpen: (open: boolean) => void
   toggleCommandPalette: () => void
+  setSettingsOpen: (open: boolean, tab?: SettingsTab) => void
 }
 
 const initial = loadLayout()
@@ -125,6 +146,8 @@ const initial = loadLayout()
 export const useWorkbenchUiStore = create<WorkbenchUiStoreState>((set, get) => ({
   ...initial,
   commandPaletteOpen: false,
+  settingsOpen: false,
+  settingsTab: 'general',
 
   setSidebarOpen: (sidebarOpen) => {
     set({ sidebarOpen })
@@ -144,6 +167,17 @@ export const useWorkbenchUiStore = create<WorkbenchUiStoreState>((set, get) => (
 
   setDockOpen: (dockOpen) => {
     set({ dockOpen })
+    saveLayout(get())
+  },
+
+  setDockExpanded: (dockExpanded) => {
+    set({ dockExpanded })
+    saveLayout(get())
+  },
+
+  toggleDockExpanded: () => {
+    const next = !get().dockExpanded
+    set({ dockExpanded: next })
     saveLayout(get())
   },
 
@@ -188,6 +222,27 @@ export const useWorkbenchUiStore = create<WorkbenchUiStoreState>((set, get) => (
     saveLayout(get())
   },
 
+  togglePinSession: (id) => {
+    const cur = get().pinnedSessionIds
+    const next = cur.includes(id) ? cur.filter((item) => item !== id) : [id, ...cur]
+    set({ pinnedSessionIds: next })
+    saveLayout(get())
+  },
+
+  resetLayout: () => {
+    const curPinned = get().pinnedSessionIds
+    set({
+      ...DEFAULT_LAYOUT,
+      pinnedSessionIds: curPinned
+    })
+    saveLayout(get())
+  },
+
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
-  toggleCommandPalette: () => set((s) => ({ commandPaletteOpen: !s.commandPaletteOpen }))
+  toggleCommandPalette: () => set((s) => ({ commandPaletteOpen: !s.commandPaletteOpen })),
+  setSettingsOpen: (open, tab) =>
+    set((s) => ({
+      settingsOpen: open,
+      settingsTab: tab ?? s.settingsTab
+    }))
 }))

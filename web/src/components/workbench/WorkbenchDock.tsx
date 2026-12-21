@@ -1,13 +1,11 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import {
   RiCloseLine,
-  RiEyeLine,
-  RiFolder3Line,
-  RiGitBranchLine,
+  RiContractLeftRightLine,
+  RiExpandLeftRightLine,
   RiLayoutBottomLine,
   RiLayoutRightLine,
-  RiPulseLine,
-  RiTerminalBoxLine
+  RiTerminalLine
 } from '@remixicon/react'
 import { FilesPane } from '@/components/project/FilesPane'
 import { GitPane } from '@/components/project/GitPane'
@@ -32,6 +30,7 @@ interface WorkbenchDockProps {
   name: string
   activeTab: DockTab
   position: DockPosition
+  expanded?: boolean
   mountedTabs: Record<DockTab, boolean>
   filesOpenFile: DockOpenRequest | null
   gitOpenRoot: DockOpenRequest | null
@@ -40,6 +39,7 @@ interface WorkbenchDockProps {
   terminalStatus: TerminalStatusPayload
   standalone?: boolean
   onSelectTab: (tab: DockTab) => void
+  onToggleExpanded?: () => void
   onTogglePosition: () => void
   onClose: () => void
   onOpenFiles: (path: string) => void
@@ -50,19 +50,20 @@ interface WorkbenchDockProps {
   workStatus?: WorkStatusPaneProps
 }
 
-const DOCK_TABS: readonly { id: DockTab; label: string; icon: typeof RiFolder3Line }[] = [
-  { id: 'status', label: '状态', icon: RiPulseLine },
-  { id: 'files', label: '文件', icon: RiFolder3Line },
-  { id: 'git', label: 'Git', icon: RiGitBranchLine },
-  { id: 'preview', label: '预览', icon: RiEyeLine },
-  { id: 'terminal', label: '终端', icon: RiTerminalBoxLine }
-]
+const TAB_TITLES: Record<DockTab, string> = {
+  status: '上下文',
+  files: '文件',
+  git: 'Git 变更',
+  preview: '预览',
+  terminal: 'Terminal'
+}
 
 export const WorkbenchDock = forwardRef<WorkbenchDockHandle, WorkbenchDockProps>(function WorkbenchDock(
   {
     name,
     activeTab,
     position,
+    expanded = false,
     mountedTabs,
     filesOpenFile,
     gitOpenRoot,
@@ -70,7 +71,7 @@ export const WorkbenchDock = forwardRef<WorkbenchDockHandle, WorkbenchDockProps>
     dirtyCount,
     terminalStatus,
     standalone = false,
-    onSelectTab,
+    onToggleExpanded,
     onTogglePosition,
     onClose,
     onOpenFiles,
@@ -94,7 +95,12 @@ export const WorkbenchDock = forwardRef<WorkbenchDockHandle, WorkbenchDockProps>
       const id = window.requestAnimationFrame(() => terminalRef.current?.refit())
       return () => window.cancelAnimationFrame(id)
     }
-  }, [activeTab, position])
+  }, [activeTab, position, expanded])
+
+  const headerTitle =
+    activeTab === 'status' && workStatus?.activeSessionTitle
+      ? workStatus.activeSessionTitle
+      : TAB_TITLES[activeTab]
 
   return (
     <section
@@ -102,53 +108,53 @@ export const WorkbenchDock = forwardRef<WorkbenchDockHandle, WorkbenchDockProps>
       className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden bg-transparent"
     >
       {!standalone && (
-        <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--oc-edge-muted)] px-2.5">
-          <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto" role="tablist" aria-label="辅助面板视图">
-            {DOCK_TABS.map(({ id, label, icon: Icon }) => {
-              const active = activeTab === id
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => onSelectTab(id)}
-                  className={cn(
-                    'inline-flex h-6.5 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs transition-all',
-                    active
-                      ? 'bg-[var(--interactive-active)] font-medium text-[var(--surface-foreground)]'
-                      : 'text-[var(--surface-muted-foreground)] hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)]'
-                  )}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{label}</span>
-                  {id === 'files' && dirtyCount > 0 && (
-                    <span
-                      className="h-1.5 w-1.5 rounded-full bg-[var(--status-warning)]"
-                      title={`${dirtyCount} 个未保存文件`}
-                    />
-                  )}
-                  {id === 'terminal' && mountedTabs.terminal && (
-                    <span
-                      className={cn(
-                        'h-1.5 w-1.5 rounded-full',
-                        terminalStatus.state === 'ready' && 'bg-[var(--status-success)]',
-                        terminalStatus.state === 'connecting' && 'bg-[var(--primary-base)] animate-pulse',
-                        (terminalStatus.state === 'reconnecting' || terminalStatus.state === 'taken') &&
-                          'bg-[var(--status-warning)]',
-                        (terminalStatus.state === 'error' || terminalStatus.state === 'unauthorized') &&
-                          'bg-[var(--status-error)]',
-                        terminalStatus.state === 'exited' && 'bg-[var(--surface-muted-foreground)]'
-                      )}
-                      title={terminalStatus.label}
-                    />
-                  )}
-                </button>
-              )
-            })}
+        <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--oc-edge-muted)] px-3.5">
+          <div className="flex min-w-0 items-center gap-2">
+            {activeTab === 'terminal' && (
+              <RiTerminalLine className="h-3.5 w-3.5 shrink-0 text-[var(--surface-muted-foreground)]" />
+            )}
+            <span className="truncate text-[13px] font-semibold text-[var(--surface-foreground)]">
+              {headerTitle}
+            </span>
+            {activeTab === 'files' && dirtyCount > 0 && (
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-warning)]"
+                title={`${dirtyCount} 个未保存文件`}
+              />
+            )}
+            {activeTab === 'terminal' && mountedTabs.terminal && (
+              <span
+                className={cn(
+                  'h-1.5 w-1.5 shrink-0 rounded-full',
+                  terminalStatus.state === 'ready' && 'bg-[var(--status-success)]',
+                  terminalStatus.state === 'connecting' && 'animate-pulse bg-[var(--primary-base)]',
+                  (terminalStatus.state === 'reconnecting' || terminalStatus.state === 'taken') &&
+                    'bg-[var(--status-warning)]',
+                  (terminalStatus.state === 'error' || terminalStatus.state === 'unauthorized') &&
+                    'bg-[var(--status-error)]',
+                  terminalStatus.state === 'exited' && 'bg-[var(--surface-muted-foreground)]'
+                )}
+                title={terminalStatus.label}
+              />
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
+            {position === 'right' && onToggleExpanded && (
+              <button
+                type="button"
+                onClick={onToggleExpanded}
+                aria-label={expanded ? '还原面板宽度' : '加宽面板'}
+                title={expanded ? '还原面板宽度' : '加宽面板'}
+                className="oc-quiet-icon inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md"
+              >
+                {expanded ? (
+                  <RiContractLeftRightLine className="h-3.5 w-3.5" />
+                ) : (
+                  <RiExpandLeftRightLine className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={onTogglePosition}
@@ -165,8 +171,8 @@ export const WorkbenchDock = forwardRef<WorkbenchDockHandle, WorkbenchDockProps>
             <button
               type="button"
               onClick={onClose}
-              aria-label="收起辅助面板"
-              title="收起辅助面板"
+              aria-label="关闭面板"
+              title="关闭面板"
               className="oc-quiet-icon inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md"
             >
               <RiCloseLine className="h-4 w-4" />
@@ -175,12 +181,12 @@ export const WorkbenchDock = forwardRef<WorkbenchDockHandle, WorkbenchDockProps>
         </header>
       )}
 
-      <div className="relative flex-1 min-w-0 min-h-0">
+      <div className="relative min-h-0 min-w-0 flex-1">
         {workStatus && (
           <div
             className={cn(
-              'absolute inset-0 flex flex-col min-w-0 min-h-0',
-              activeTab !== 'status' && 'invisible opacity-0 pointer-events-none'
+              'absolute inset-0 flex min-h-0 min-w-0 flex-col',
+              activeTab !== 'status' && 'pointer-events-none invisible opacity-0'
             )}
             aria-hidden={activeTab !== 'status'}
           >
@@ -191,8 +197,8 @@ export const WorkbenchDock = forwardRef<WorkbenchDockHandle, WorkbenchDockProps>
         {mountedTabs.files && (
           <div
             className={cn(
-              'absolute inset-0 flex flex-col min-w-0 min-h-0',
-              activeTab !== 'files' && 'invisible opacity-0 pointer-events-none'
+              'absolute inset-0 flex min-h-0 min-w-0 flex-col',
+              activeTab !== 'files' && 'pointer-events-none invisible opacity-0'
             )}
             aria-hidden={activeTab !== 'files'}
           >
@@ -211,8 +217,8 @@ export const WorkbenchDock = forwardRef<WorkbenchDockHandle, WorkbenchDockProps>
         {mountedTabs.git && (
           <div
             className={cn(
-              'absolute inset-0 flex flex-col min-w-0 min-h-0',
-              activeTab !== 'git' && 'invisible opacity-0 pointer-events-none'
+              'absolute inset-0 flex min-h-0 min-w-0 flex-col',
+              activeTab !== 'git' && 'pointer-events-none invisible opacity-0'
             )}
             aria-hidden={activeTab !== 'git'}
           >
@@ -229,8 +235,8 @@ export const WorkbenchDock = forwardRef<WorkbenchDockHandle, WorkbenchDockProps>
         {mountedTabs.preview && (
           <div
             className={cn(
-              'absolute inset-0 flex flex-col min-w-0 min-h-0',
-              activeTab !== 'preview' && 'invisible opacity-0 pointer-events-none'
+              'absolute inset-0 flex min-h-0 min-w-0 flex-col',
+              activeTab !== 'preview' && 'pointer-events-none invisible opacity-0'
             )}
             aria-hidden={activeTab !== 'preview'}
           >
@@ -247,8 +253,8 @@ export const WorkbenchDock = forwardRef<WorkbenchDockHandle, WorkbenchDockProps>
         {mountedTabs.terminal && (
           <div
             className={cn(
-              'absolute inset-0 flex flex-col min-w-0 min-h-0',
-              activeTab !== 'terminal' && 'invisible opacity-0 pointer-events-none'
+              'absolute inset-0 flex min-h-0 min-w-0 flex-col',
+              activeTab !== 'terminal' && 'pointer-events-none invisible opacity-0'
             )}
             aria-hidden={activeTab !== 'terminal'}
           >

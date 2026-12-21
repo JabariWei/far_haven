@@ -7,9 +7,37 @@ import { extractToolFilePath, classifyToolPhase, type ChatTurn } from './activit
 
 export type UsageTone = 'safe' | 'warn' | 'critical'
 
+export interface LatestTurnTelemetry {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheHitPercent: number | null
+  durationMs: number | null
+  tokensPerSec: number | null
+}
+
+export interface TelemetryComposition {
+  userPct: number
+  assistantPct: number
+  toolsPct: number
+  reasoningPct: number
+}
+
+export interface TelemetryTurnRow {
+  turnId: string
+  summary: string
+  inputTokens: number
+  outputTokens: number
+  durationMs: number | null
+  hasReasoning: boolean
+  toolCount: number
+}
+
 export interface SessionTelemetry {
   turnCount: number
   userTurns: number
+  assistantTurns: number
+  totalMessages: number
   contextLimit: number
   latestContextTokens: number
   hasMeasuredContext: boolean
@@ -34,6 +62,9 @@ export interface SessionTelemetry {
   toolsFailed: number
   toolsDenied: number
   touchedFiles: string[]
+  latestTurn: LatestTurnTelemetry | null
+  composition: TelemetryComposition
+  turnRows: TelemetryTurnRow[]
 }
 
 const DEFAULT_CONTEXT_LIMITS: Record<ProviderId, number> = {
@@ -115,6 +146,7 @@ export function computeSessionTelemetry(
 ): SessionTelemetry {
   const contextLimit = resolveContextLimit(provider, model)
   let userTurns = 0
+  let assistantTurns = 0
   let totalInputTokens = 0
   let totalOutputTokens = 0
   let totalCacheReadTokens = 0
@@ -126,6 +158,12 @@ export function computeSessionTelemetry(
   let lastDurationMs: number | null = null
   let lastTokensPerSec: number | null = null
   let totalDurationMs = 0
+  let latestTurn: LatestTurnTelemetry | null = null
+
+  let userChars = 0
+  let assistantChars = 0
+  let toolChars = 0
+  let reasoningChars = 0
 
   let toolsTotal = 0
   let toolsExplore = 0
@@ -135,6 +173,7 @@ export function computeSessionTelemetry(
   let toolsDenied = 0
   const fileSet = new Set<string>()
   const touchedFiles: string[] = []
+  const turnRows: TelemetryTurnRow[] = []
 
   const recordFile = (path: string | null) => {
     if (!path || fileSet.has(path)) return
@@ -143,13 +182,28 @@ export function computeSessionTelemetry(
   }
 
   for (const turn of turns) {
-    if (turn.userText) userTurns += 1
+    if (turn.userText) {
+      userTurns += 1
+      userChars += turn.userText.length
+    }
+
+    let turnHasText = false
+    let turnHasReasoning = false
+    let turnToolCount = 0
+    let turnInput = 0
+    let turnOutput = 0
+    let turnCache = 0
+    let turnDuration: number | null = null
+    let turnTps: number | null = null
 
     const u = turn.usage
     if (u) {
       const inp = Math.max(0, u.input_tokens ?? 0)
       const out = Math.max(0, u.output_tokens ?? 0)
       const cache = Math.max(0, u.cache_read_tokens ?? 0)
+      turnInput = inp
+      turnOutput = out
+      turnCache = cache
       if (inp > 0 || out > 0 || cache > 0) {
         hasAnyTokens = true
         totalInputTokens += inp
@@ -168,13 +222,27 @@ export function computeSessionTelemetry(
       if (typeof u.duration_ms === 'number' && Number.isFinite(u.duration_ms) && u.duration_ms > 0) {
         totalDurationMs += u.duration_ms
         lastDurationMs = u.duration_ms
+        turnDuration = u.duration_ms
         lastTokensPerSec = out > 0 ? out / (u.duration_ms / 1000) : null
+        turnTps = lastTokensPerSec
       }
     }
 
     for (const part of turn.parts) {
-      if (part.kind === 'tool') {
+      if (part.kind === 'text') {
+        if (part.text.length > 0) {
+          turnHasText = true
+          assistantChars += part.text.length
+        }
+      } else if (part.kind === 'reasoning') {
+        if (part.text.length > 0) {
+          turnHasReasoning = true
+          reasoningChars += part.text.length
+        }
+      } else if (part.kind === 'tool') {
         toolsTotal += 1
+        turnToolCount += 1
+        toolChars += part.tool.input.length + part.tool.output.length
         const phase = classifyToolPhase(part.tool.name)
         if (phase === 'explore') toolsExplore += 1
         else if (phase === 'edit') toolsEdit += 1
@@ -185,6 +253,8 @@ export function computeSessionTelemetry(
       } else if (part.kind === 'history-tools') {
         for (const item of part.tools) {
           toolsTotal += 1
+          turnToolCount += 1
+          toolChars += (item.input?.length ?? 0) + (item.output?.length ?? 0)
           const phase = classifyToolPhase(item.name)
           if (phase === 'explore') toolsExplore += 1
           else if (phase === 'edit') toolsEdit += 1
@@ -205,10 +275,71 @@ export function computeSessionTelemetry(
         }
       }
     }
+
+    const hasAssistant = turnHasText || turnHasReasoning || turnToolCount > 0
+    if (hasAssistant) {
+      assistantTurns += 1
+      if (turnInput > 0 || turnOutput > 0 || turnCache > 0 || turnDuration !== null) {
+        const promptBasis = turnInput + turnCache
+        latestTurn = {
+          inputTokens: turnInput,
+          outputTokens: turnOutput,
+          cacheReadTokens: turnCache,
+          cacheHitPercent: promptBasis > 0 && turnCache > 0 ? (turnCache / promptBasis) * 100 : null,
+          durationMs: turnDuration,
+          tokensPerSec: turnTps
+        }
+      }
+
+      const tags: string[] = []
+      if (turnHasReasoning) tags.push('reasoning')
+      if (turnToolCount > 0) tags.push(`tools(${turnToolCount})`)
+      if (turnHasText) tags.push('text')
+      turnRows.push({
+        turnId: turn.id,
+        summary: tags.join(' + ') || 'assistant',
+        inputTokens: turnInput + turnCache,
+        outputTokens: turnOutput,
+        durationMs: turnDuration,
+        hasReasoning: turnHasReasoning,
+        toolCount: turnToolCount
+      })
+    } else if (turn.userText) {
+      turnRows.push({
+        turnId: turn.id,
+        summary: 'user',
+        inputTokens: 0,
+        outputTokens: 0,
+        durationMs: null,
+        hasReasoning: false,
+        toolCount: 0
+      })
+    }
   }
 
+  turnRows.reverse()
+
+  const totalChars = userChars + assistantChars + toolChars + reasoningChars
+  const composition: TelemetryComposition =
+    totalChars > 0
+      ? {
+          userPct: Math.round((userChars / totalChars) * 100),
+          assistantPct: Math.round((assistantChars / totalChars) * 100),
+          toolsPct: Math.round((toolChars / totalChars) * 100),
+          reasoningPct: Math.round((reasoningChars / totalChars) * 100)
+        }
+      : { userPct: 0, assistantPct: 0, toolsPct: 0, reasoningPct: 0 }
+
   const hasMeasuredContext = hasAnyTokens && latestContextTokens > 0
-  const contextPercent = hasMeasuredContext ? (latestContextTokens / contextLimit) * 100 : 0
+  const effectiveContextLimit =
+    !model && hasMeasuredContext && latestContextTokens > contextLimit
+      ? latestContextTokens <= 400_000
+        ? 400_000
+        : latestContextTokens <= 1_048_576
+          ? 1_048_576
+          : contextLimit
+      : contextLimit
+  const contextPercent = hasMeasuredContext ? (latestContextTokens / effectiveContextLimit) * 100 : 0
   const totalPromptBasis = totalInputTokens + totalCacheReadTokens
   const cacheHitPercent =
     totalPromptBasis > 0 && totalCacheReadTokens > 0
@@ -221,7 +352,9 @@ export function computeSessionTelemetry(
   return {
     turnCount: turns.length,
     userTurns,
-    contextLimit,
+    assistantTurns,
+    totalMessages: userTurns + assistantTurns,
+    contextLimit: effectiveContextLimit,
     latestContextTokens,
     hasMeasuredContext,
     contextPercent,
@@ -244,6 +377,9 @@ export function computeSessionTelemetry(
     toolsRun,
     toolsFailed,
     toolsDenied,
-    touchedFiles
+    touchedFiles,
+    latestTurn,
+    composition,
+    turnRows
   }
 }

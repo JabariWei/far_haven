@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import {
   RiArrowDownLine,
   RiCloseLine,
   RiErrorWarningLine,
   RiLoader4Line,
+  RiMenu3Line,
   RiRefreshLine,
-  RiSparkling2Line
+  RiTerminalLine
 } from '@remixicon/react'
-import { PROVIDER_IDS, PROVIDER_LABELS, type ProviderId } from '@/chat-protocol'
 import { useTranscriptEngine } from '@/chat/engine/useTranscriptEngine'
 import type { ChatStreamController } from '@/chat/useChatStream'
 import { useWorkspaceFilesIndex } from '@/chat/useWorkspaceFilesIndex'
@@ -20,25 +21,22 @@ import { ChatTurnView } from './ChatTurnView'
 import { WorkingStatusPill } from './WorkingStatusPill'
 import { computeSessionTelemetry } from '@/chat/usageTelemetry'
 import { useWorkbenchUiStore, type DockTab } from '@/store/workbenchUiStore'
+import { cn } from '@/lib/utils'
 
 export interface ChatPaneProps {
   chat: ChatStreamController
   instanceName: string
   onOpenFile?: (path: string) => void
   onOpenDockTab?: (tab: DockTab) => void
+  onJumpToTurn?: (turnId: string) => void
 }
-
-const STARTERS = [
-  '梳理当前仓库目录结构，并说明核心模块职责',
-  '查看最近的 Git 变更，总结主要改动内容',
-  '排查项目中潜在的性能瓶颈或类型问题'
-] as const
 
 export const ChatPane: React.FC<ChatPaneProps> = ({
   chat,
   instanceName,
   onOpenFile,
-  onOpenDockTab
+  onOpenDockTab,
+  onJumpToTurn
 }) => {
   const composerRef = useRef<ChatComposerHandle | null>(null)
   const [showExample, setShowExample] = useState(false)
@@ -52,6 +50,18 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const telemetry = useMemo(
     () => computeSessionTelemetry(chat.turns, chat.activeProvider, chat.activeModel),
     [chat.activeModel, chat.activeProvider, chat.turns]
+  )
+
+  const userPrompts = useMemo(
+    () =>
+      chat.turns
+        .filter((t) => Boolean(t.userText.trim()))
+        .map((t, i) => ({
+          id: t.id,
+          index: i + 1,
+          text: t.userText.replace(/\s+/g, ' ').trim()
+        })),
+    [chat.turns]
   )
 
   const engineRows = useMemo(
@@ -97,12 +107,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
     }
   }, [])
-
-  const providerMap = useMemo(() => {
-    const map = new Map<ProviderId, (typeof chat.providers)[number]>()
-    for (const p of chat.providers) map.set(p.id, p)
-    return map
-  }, [chat.providers])
 
   const handleCopy = useCallback(async (key: string, text: string) => {
     let ok = false
@@ -179,77 +183,217 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     [chat, onOpenDockTab]
   )
 
+  const composerElement = (
+    <ChatComposer
+      ref={composerRef}
+      value={chat.draft}
+      onChange={chat.setDraft}
+      providers={chat.providers}
+      activeProvider={chat.activeProvider}
+      activeModel={chat.activeModel}
+      onSelectProvider={chat.setProvider}
+      onChangeModel={chat.setModel}
+      onRefreshProviders={chat.refreshProviders}
+      toolsEnabled={chat.toolsEnabled}
+      onToggleTools={chat.setToolsEnabled}
+      autoReadEnabled={chat.autoReadEnabled}
+      onToggleAutoRead={chat.setAutoReadEnabled}
+      canType={chat.canType}
+      canChooseMode={chat.canChooseMode}
+      turnActive={chat.turnActive}
+      remoteBusy={chat.remoteBusy}
+      cancelling={chat.cancelling}
+      connState={chat.connState}
+      sessionLoading={chat.sessionLoading}
+      resetting={chat.resetting}
+      workspaceFiles={filesIndex.files}
+      filesLoading={filesIndex.loading}
+      promptHistory={chat.promptHistory}
+      onSubmit={handleSubmit}
+      onQueue={handleQueue}
+      onCancel={chat.cancelTurn}
+      onSlashCommand={handleSlashCommand}
+      onEnsureFiles={filesIndex.ensureIndexed}
+      telemetry={telemetry}
+      onOpenWorkStatus={onOpenDockTab ? () => onOpenDockTab('status') : undefined}
+    />
+  )
+
+  const isHeroEmpty = !showExample && !chat.sessionLoading && chat.turns.length === 0
   const jumpVisible = !showExample && (!engine.stick || engine.fresh) && chat.turns.length > 0
   const showDisconnectedPill =
     chat.connState === 'offline' || chat.connState === 'error' || chat.remoteBusy
 
+  const floatingAlerts = (chat.error || showDisconnectedPill || confirmReset) && (
+    <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex flex-col items-center gap-1.5 px-4">
+      {showDisconnectedPill && (
+        <div
+          className="oc-glass-popover pointer-events-auto inline-flex items-center gap-2 rounded-full border border-[color-mix(in_srgb,var(--status-error)_30%,transparent)] px-3 py-1 text-xs text-[var(--surface-foreground)]"
+          role="status"
+        >
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-error)]" aria-hidden="true" />
+          <span className="max-w-[260px] truncate text-[var(--surface-muted-foreground)]">
+            {chat.statusText}
+          </span>
+          <button
+            type="button"
+            onClick={chat.reconnect}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--surface-foreground)_8%,transparent)] px-2 py-0.5 text-[11px] font-medium text-[var(--surface-foreground)] transition-colors hover:bg-[color-mix(in_srgb,var(--surface-foreground)_14%,transparent)]"
+          >
+            <RiRefreshLine className="h-3 w-3" />
+            <span>重连</span>
+          </button>
+        </div>
+      )}
+
+      {chat.error && (
+        <div
+          className="oc-glass-popover pointer-events-auto inline-flex max-w-[min(560px,100%)] items-center gap-2 rounded-full border border-[color-mix(in_srgb,var(--status-error)_35%,transparent)] px-3 py-1 text-xs text-[var(--status-error)]"
+          role="alert"
+        >
+          <RiErrorWarningLine className="h-3.5 w-3.5 shrink-0" />
+          <span className="min-w-0 truncate">{chat.error}</span>
+          <button
+            type="button"
+            onClick={chat.clearError}
+            className="shrink-0 cursor-pointer opacity-75 hover:opacity-100"
+            aria-label="关闭错误提示"
+          >
+            <RiCloseLine className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {confirmReset && (
+        <div className="oc-glass-popover pointer-events-auto inline-flex items-center gap-2 rounded-full border border-[var(--oc-edge)] px-3 py-1 text-xs">
+          <span className="text-[var(--surface-muted-foreground)]">确认清空当前会话？</span>
+          <button
+            type="button"
+            onClick={() => {
+              chat.resetSession()
+              setConfirmReset(false)
+            }}
+            className="cursor-pointer rounded-full bg-[var(--status-error)] px-2.5 py-0.5 text-[11px] font-medium text-white"
+          >
+            确认清空
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmReset(false)}
+            className="oc-quiet-icon cursor-pointer rounded-full px-2 py-0.5 text-[11px]"
+          >
+            取消
+          </button>
+        </div>
+      )}
+    </div>
+  )
+
+  /* OpenChamber 1:1 Centered Hero Empty State */
+  if (isHeroEmpty) {
+    return (
+      <section
+        className="relative flex h-full min-h-0 min-w-0 flex-col items-center justify-center overflow-hidden bg-transparent px-6 pb-12 text-[var(--surface-foreground)]"
+        aria-label="AI 对话工作区"
+      >
+        {floatingAlerts}
+
+        <div className="flex w-full max-w-[768px] flex-col items-center">
+          <h1 className="m-0 mb-8 text-center text-[28px] font-medium tracking-tight text-[var(--surface-foreground)] sm:text-[32px]">
+            我们今天要做什么？
+          </h1>
+
+          <div className="w-full">
+            {/* Subtle bar directly above composer matching OpenChamber empty state */}
+            <div className="flex items-center justify-between gap-2 px-1 pb-2 text-[12px] text-[var(--surface-muted-foreground)]">
+              <div className="flex min-w-0 items-center gap-2">
+                <RiTerminalLine className="h-3.5 w-3.5 shrink-0 text-[var(--surface-muted-foreground)]" />
+                <span className="truncate font-medium text-[var(--surface-foreground)]">
+                  {instanceName || '工作区'}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowExample(true)
+                  engine.resetScroll()
+                }}
+                className="cursor-pointer bg-transparent text-[12px] text-[var(--surface-muted-foreground)] transition-colors hover:text-[var(--surface-foreground)]"
+              >
+                渲染示例
+              </button>
+            </div>
+
+            {composerElement}
+          </div>
+        </div>
+      </section>
+    )
+  }
+
+  /* Active Conversation View */
   return (
     <section
       className="relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-transparent text-[var(--surface-foreground)]"
       aria-label="AI 对话工作区"
     >
-      {/* Floating status / error pill (only when disconnected, erroring, or /clear confirm) */}
-      {(chat.error || showDisconnectedPill || confirmReset) && (
-        <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex flex-col items-center gap-1.5 px-4">
-          {showDisconnectedPill && (
-            <div
-              className="oc-glass-popover pointer-events-auto inline-flex items-center gap-2 rounded-full border border-[color-mix(in_srgb,var(--status-error)_30%,transparent)] px-3 py-1 text-xs text-[var(--surface-foreground)]"
-              role="status"
-            >
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-error)]" aria-hidden="true" />
-              <span className="max-w-[260px] truncate text-[var(--surface-muted-foreground)]">
-                {chat.statusText}
-              </span>
-              <button
-                type="button"
-                onClick={chat.reconnect}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--surface-foreground)_8%,transparent)] px-2 py-0.5 text-[11px] font-medium text-[var(--surface-foreground)] transition-colors hover:bg-[color-mix(in_srgb,var(--surface-foreground)_14%,transparent)]"
-              >
-                <RiRefreshLine className="h-3 w-3" />
-                <span>重连</span>
-              </button>
-            </div>
-          )}
+      {floatingAlerts}
 
-          {chat.error && (
-            <div
-              className="oc-glass-popover pointer-events-auto inline-flex max-w-[min(560px,100%)] items-center gap-2 rounded-full border border-[color-mix(in_srgb,var(--status-error)_35%,transparent)] px-3 py-1 text-xs text-[var(--status-error)]"
-              role="alert"
-            >
-              <RiErrorWarningLine className="h-3.5 w-3.5 shrink-0" />
-              <span className="min-w-0 truncate">{chat.error}</span>
-              <button
-                type="button"
-                onClick={chat.clearError}
-                className="shrink-0 cursor-pointer opacity-75 hover:opacity-100"
-                aria-label="关闭错误提示"
-              >
-                <RiCloseLine className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
+      {/* OpenChamber subtle inner strip: left "打开概览", right prompt nav */}
+      {!showExample && chat.turns.length > 0 && (
+        <div className="flex h-8 shrink-0 items-center justify-between px-4 text-[12px] text-[var(--surface-muted-foreground)]">
+          <button
+            type="button"
+            onClick={() => onOpenDockTab?.('status')}
+            className="cursor-pointer rounded px-1.5 py-0.5 transition-colors hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)]"
+          >
+            打开上下文
+          </button>
 
-          {confirmReset && (
-            <div className="oc-glass-popover pointer-events-auto inline-flex items-center gap-2 rounded-full border border-[var(--oc-edge)] px-3 py-1 text-xs">
-              <span className="text-[var(--surface-muted-foreground)]">确认清空当前会话？</span>
-              <button
-                type="button"
-                onClick={() => {
-                  chat.resetSession()
-                  setConfirmReset(false)
-                }}
-                className="cursor-pointer rounded-full bg-[var(--status-error)] px-2.5 py-0.5 text-[11px] font-medium text-white"
-              >
-                确认清空
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmReset(false)}
-                className="oc-quiet-icon cursor-pointer rounded-full px-2 py-0.5 text-[11px]"
-              >
-                取消
-              </button>
-            </div>
+          {userPrompts.length > 0 && (
+            <DropdownMenu.Root>
+              <DropdownMenu.Trigger asChild>
+                <button
+                  type="button"
+                  aria-label="提示词导航"
+                  title="提示词导航"
+                  className="oc-quiet-icon inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md"
+                >
+                  <RiMenu3Line className="h-3.5 w-3.5" />
+                </button>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content
+                  align="end"
+                  sideOffset={6}
+                  className="oc-glass-popover z-50 max-h-72 w-72 overflow-y-auto border border-[var(--oc-edge)] p-1.5 text-xs"
+                >
+                  <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--surface-muted-foreground)]">
+                    提示词导航（{userPrompts.length}）
+                  </div>
+                  {userPrompts.map((item) => (
+                    <DropdownMenu.Item
+                      key={item.id}
+                      onSelect={() => {
+                        if (onJumpToTurn) {
+                          onJumpToTurn(item.id)
+                        } else {
+                          const el = document.querySelector(`[data-turn-id="${item.id}"]`)
+                          el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                        }
+                      }}
+                      className="flex cursor-pointer items-baseline gap-2 rounded-lg px-2 py-1.5 text-[var(--surface-foreground)] outline-none data-[highlighted]:bg-[var(--interactive-hover)]"
+                    >
+                      <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--surface-muted-foreground)]">
+                        {item.index}.
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">{item.text}</span>
+                    </DropdownMenu.Item>
+                  ))}
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
           )}
         </div>
       )}
@@ -259,22 +403,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         <div
           ref={engine.scrollerRef}
           onScroll={engine.onScroll}
-          className="oc-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-6"
+          className="oc-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4"
           role="log"
           aria-live="polite"
           aria-label="对话记录"
         >
           {showExample ? (
-            <div className="mx-auto flex max-w-[820px] flex-col gap-3">
-              <div
-                className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2"
-                style={{
-                  borderColor: 'var(--interactive-border)',
-                  backgroundColor: 'var(--surface-muted)',
-                  fontSize: 'var(--text-meta, 12px)',
-                  color: 'var(--surface-muted-foreground)'
-                }}
-              >
+            <div className="mx-auto flex max-w-[768px] flex-col gap-3">
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--interactive-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs text-[var(--surface-muted-foreground)]">
                 <span>本地 Markdown 与 OpenUI 数据卡片渲染示例</span>
                 <button
                   type="button"
@@ -282,11 +418,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     setShowExample(false)
                     engine.jumpToBottom(true)
                   }}
-                  className="rounded border px-2 py-0.5 transition-colors hover:bg-[var(--interactive-hover)]"
-                  style={{
-                    borderColor: 'var(--interactive-border)',
-                    color: 'var(--surface-foreground)'
-                  }}
+                  className="cursor-pointer rounded border border-[var(--interactive-border)] px-2 py-0.5 text-[var(--surface-foreground)] transition-colors hover:bg-[var(--interactive-hover)]"
                 >
                   关闭
                 </button>
@@ -295,132 +427,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </div>
           ) : chat.sessionLoading && chat.turns.length === 0 ? (
             <div className="flex min-h-full flex-col items-center justify-center gap-3">
-              <RiLoader4Line
-                className="h-5 w-5 animate-spin"
-                style={{ color: 'var(--primary-base)' }}
-              />
-              <p
-                style={{
-                  fontSize: 'var(--text-meta, 12px)',
-                  color: 'var(--surface-muted-foreground)'
-                }}
-              >
+              <RiLoader4Line className="h-5 w-5 animate-spin text-[var(--primary-base)]" />
+              <p className="m-0 text-xs text-[var(--surface-muted-foreground)]">
                 正在加载会话历史…
               </p>
-            </div>
-          ) : chat.turns.length === 0 ? (
-            <div className="mx-auto flex min-h-full max-w-[700px] flex-col items-center justify-center gap-6 px-2 py-8 text-center">
-              <div className="flex flex-col items-center gap-2.5">
-                <div
-                  className="flex h-12 w-12 items-center justify-center rounded-2xl border"
-                  style={{
-                    borderColor: 'var(--interactive-border)',
-                    backgroundColor: 'var(--surface-elevated)',
-                    color: 'var(--primary-base)',
-                    boxShadow: 'var(--oc-elevation-raised)'
-                  }}
-                >
-                  <RiSparkling2Line className="h-6 w-6" />
-                </div>
-                <h3
-                  className="m-0 font-semibold tracking-tight"
-                  style={{ fontSize: '20px', color: 'var(--surface-foreground)' }}
-                >
-                  使用 {PROVIDER_LABELS[chat.activeProvider]} 开始协作
-                </h3>
-                <p
-                  className="m-0 max-w-md"
-                  style={{
-                    fontSize: 'var(--text-markdown, 14px)',
-                    color: 'var(--surface-muted-foreground)'
-                  }}
-                >
-                  在下方切换任意 CLI 引擎，输入 <code>@</code> 引用工作区文件，或输入{' '}
-                  <code>/</code> 执行快捷命令。
-                </p>
-              </div>
-
-              {/* 4 CLI Engine Quick-Pick Chips */}
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                {PROVIDER_IDS.map((id) => {
-                  const info = providerMap.get(id)
-                  const selected = id === chat.activeProvider
-                  const dotColor = info
-                    ? info.available
-                      ? 'var(--status-success)'
-                      : 'var(--status-error)'
-                    : 'var(--surface-muted-foreground)'
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => chat.setProvider(id)}
-                      className="inline-flex h-9 items-center gap-2 rounded-full border px-3.5 font-medium transition-all hover:bg-[var(--interactive-hover)]"
-                      style={{
-                        borderColor: selected
-                          ? 'var(--primary-base)'
-                          : 'var(--interactive-border)',
-                        backgroundColor: selected
-                          ? 'color-mix(in srgb, var(--primary-base) 12%, var(--surface-elevated))'
-                          : 'var(--surface-elevated)',
-                        color: 'var(--surface-foreground)',
-                        fontSize: 'var(--text-meta, 12.5px)',
-                        boxShadow: 'var(--oc-elevation-button)'
-                      }}
-                      title={
-                        info
-                          ? `${info.label}${info.version ? ` v${info.version}` : ''}（${
-                              info.available ? '可用' : '不可用'
-                            }）`
-                          : PROVIDER_LABELS[id]
-                      }
-                    >
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: dotColor }}
-                      />
-                      <span>{info?.label || PROVIDER_LABELS[id]}</span>
-                    </button>
-                  )
-                })}
-              </div>
-
-              {/* Starter Prompts */}
-              <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-3">
-                {STARTERS.map((starter) => (
-                  <button
-                    key={starter}
-                    type="button"
-                    onClick={() => {
-                      chat.setDraft(starter)
-                      window.requestAnimationFrame(() => composerRef.current?.focus())
-                    }}
-                    className="oc-tile cursor-pointer p-3 text-left"
-                    style={{
-                      color: 'var(--surface-foreground)',
-                      fontSize: 'var(--text-meta, 12px)',
-                      lineHeight: '1.5'
-                    }}
-                  >
-                    {starter}
-                  </button>
-                ))}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowExample(true)
-                  engine.resetScroll()
-                }}
-                className="bg-transparent hover:underline"
-                style={{
-                  fontSize: 'var(--text-meta, 12px)',
-                  color: 'var(--primary-base)'
-                }}
-              >
-                预览 Markdown 与 OpenUI 数据卡片渲染效果
-              </button>
             </div>
           ) : (
             <div className="flex flex-col gap-6 pb-4">
@@ -448,6 +458,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     cancelling={chat.cancelling}
                     pendingEcho={chat.pendingEcho !== null}
                     provider={chat.activeProvider}
+                    model={chat.activeModel}
                     expandReasoningWhileStreaming={expandReasoningWhileStreaming}
                     disabledIds={chat.disabledToolIds}
                     copiedKey={copyState?.key ?? null}
@@ -463,33 +474,29 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </div>
           )}
         </div>
-
-        {jumpVisible && (
-          <button
-            type="button"
-            onClick={() => engine.jumpToBottom(false)}
-            className="absolute bottom-3 left-1/2 z-20 inline-flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full border px-3.5 font-medium backdrop-blur-md transition-colors hover:bg-[var(--interactive-hover)]"
-            style={{
-              borderColor: engine.fresh
-                ? 'var(--primary-base)'
-                : 'var(--interactive-border)',
-              backgroundColor: 'color-mix(in srgb, var(--surface-elevated) 92%, transparent)',
-              color: engine.fresh
-                ? 'var(--primary-base)'
-                : 'var(--surface-foreground)',
-              fontSize: 'var(--text-meta, 12px)',
-              boxShadow: 'var(--oc-elevation-floating)'
-            }}
-          >
-            <RiArrowDownLine className="h-3.5 w-3.5" />
-            <span>{engine.fresh ? '有新内容 · 回到底部' : '回到底部'}</span>
-          </button>
-        )}
       </div>
 
-      {/* Floating Composer Dock */}
-      <footer className="shrink-0 bg-transparent px-4 pb-3 pt-1">
-        <div className="mx-auto flex max-w-[760px] flex-col gap-2">
+      {/* Bottom Floating Composer Dock */}
+      <footer className="relative shrink-0 bg-transparent px-4 pb-3 pt-1">
+        <div className="mx-auto flex max-w-[768px] flex-col gap-2">
+          {jumpVisible && (
+            <button
+              type="button"
+              onClick={() => engine.jumpToBottom(false)}
+              aria-label={engine.fresh ? '有新内容，回到底部' : '滚动到底部'}
+              title={engine.fresh ? '有新内容 · 回到底部' : '滚动到底部'}
+              className={cn(
+                'inline-flex h-8 w-8 cursor-pointer items-center justify-center self-start rounded-full border transition-colors hover:bg-[var(--interactive-hover)]',
+                engine.fresh
+                  ? 'border-[var(--primary-base)] bg-[var(--surface-background)] text-[var(--primary-base)]'
+                  : 'border-[var(--interactive-border)] bg-[var(--surface-background)] text-[var(--surface-foreground)]'
+              )}
+              style={{ boxShadow: 'var(--oc-elevation-button)' }}
+            >
+              <RiArrowDownLine className="h-4 w-4" />
+            </button>
+          )}
+
           <WorkingStatusPill
             turnActive={chat.turnActive}
             pendingEcho={chat.pendingEcho !== null}
@@ -516,39 +523,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               chat.sendQueuedNow(id)
             }}
           />
-          <ChatComposer
-            ref={composerRef}
-            value={chat.draft}
-            onChange={chat.setDraft}
-            providers={chat.providers}
-            activeProvider={chat.activeProvider}
-            activeModel={chat.activeModel}
-            onSelectProvider={chat.setProvider}
-            onChangeModel={chat.setModel}
-            onRefreshProviders={chat.refreshProviders}
-            toolsEnabled={chat.toolsEnabled}
-            onToggleTools={chat.setToolsEnabled}
-            autoReadEnabled={chat.autoReadEnabled}
-            onToggleAutoRead={chat.setAutoReadEnabled}
-            canType={chat.canType}
-            canChooseMode={chat.canChooseMode}
-            turnActive={chat.turnActive}
-            remoteBusy={chat.remoteBusy}
-            cancelling={chat.cancelling}
-            connState={chat.connState}
-            sessionLoading={chat.sessionLoading}
-            resetting={chat.resetting}
-            workspaceFiles={filesIndex.files}
-            filesLoading={filesIndex.loading}
-            promptHistory={chat.promptHistory}
-            onSubmit={handleSubmit}
-            onQueue={handleQueue}
-            onCancel={chat.cancelTurn}
-            onSlashCommand={handleSlashCommand}
-            onEnsureFiles={filesIndex.ensureIndexed}
-            telemetry={telemetry}
-            onOpenWorkStatus={onOpenDockTab ? () => onOpenDockTab('status') : undefined}
-          />
+          {composerElement}
         </div>
       </footer>
     </section>

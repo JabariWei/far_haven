@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import * as Collapsible from '@radix-ui/react-collapsible'
-import { RiArrowDownSLine, RiLoader4Line } from '@remixicon/react'
+import {
+  RiArrowDownSLine,
+  RiCheckboxCircleLine,
+  RiCloseCircleLine,
+  RiLoader4Line
+} from '@remixicon/react'
 import {
   PHASE_LABELS,
   boundLiveActivity,
@@ -10,6 +15,7 @@ import {
   type TurnToolPart
 } from '@/chat/activity-groups'
 import { ToolEvent } from './ToolEvent'
+import { cn } from '@/lib/utils'
 
 const LIVE_VISIBLE_LIMIT = 6
 
@@ -55,17 +61,6 @@ export const ChatActivityFold: React.FC<ChatActivityFoldProps> = React.memo(
       if (summary.pending > 0) setExpanded(true)
     }, [summary.pending])
 
-    const dotColor =
-      summary.pending > 0
-        ? 'var(--status-warning)'
-        : summary.running > 0
-          ? 'var(--primary-base)'
-          : summary.failed > 0
-            ? 'var(--status-error)'
-            : summary.denied > 0
-              ? 'var(--status-warning)'
-              : 'var(--status-success)'
-
     const boundedLive = useMemo(() => {
       if (autoFolded || showAllLive || toolParts.length <= LIVE_VISIBLE_LIMIT) {
         return { items: toolParts, hiddenCount: 0 }
@@ -79,16 +74,24 @@ export const ChatActivityFold: React.FC<ChatActivityFoldProps> = React.memo(
       return groupTurnActivity(boundedLive.items, live)
     }, [autoFolded, boundedLive, live, segments, showAllLive])
 
+    const iconColor =
+      summary.pending > 0
+        ? 'var(--status-warning)'
+        : summary.running > 0
+          ? 'var(--primary-base)'
+          : summary.failed > 0
+            ? 'var(--status-error)'
+            : summary.denied > 0
+              ? 'var(--status-warning)'
+              : 'var(--surface-muted-foreground)'
+
     return (
       <Collapsible.Root
         open={expanded}
         onOpenChange={setExpanded}
-        className="overflow-hidden rounded-lg border"
-        style={{
-          borderColor: 'var(--tools-border, var(--interactive-border))',
-          backgroundColor: 'var(--surface-muted)'
-        }}
+        className="min-w-0"
       >
+        {/* Borderless inline activity row matching OpenChamber 1:1 */}
         <Collapsible.Trigger asChild>
           <button
             type="button"
@@ -98,68 +101,53 @@ export const ChatActivityFold: React.FC<ChatActivityFoldProps> = React.memo(
                 setExpanded(true)
               }
             }}
-            className="flex min-h-9 w-full items-center gap-2 px-3 py-1.5 text-left transition-colors hover:bg-[var(--interactive-hover)]"
-            style={{ fontSize: 'var(--text-meta, 12px)' }}
+            className="group/act flex w-full cursor-pointer items-center gap-1.5 py-0.5 text-left text-[12.5px] text-[var(--surface-muted-foreground)] transition-colors hover:text-[var(--surface-foreground)]"
             title={
               autoFolded
-                ? '展开或收起工具活动（按住 Alt 点击展开全部）'
+                ? '展开或收起操作记录（按住 Alt 展开全部）'
                 : '实时工具执行'
             }
           >
             {summary.running > 0 ? (
               <RiLoader4Line
                 className="h-3.5 w-3.5 shrink-0 animate-spin"
-                style={{ color: dotColor }}
+                style={{ color: iconColor }}
+              />
+            ) : summary.failed > 0 ? (
+              <RiCloseCircleLine
+                className="h-3.5 w-3.5 shrink-0"
+                style={{ color: iconColor }}
               />
             ) : (
-              <span
-                className={`h-2 w-2 shrink-0 rounded-full ${summary.pending > 0 ? 'animate-pulse' : ''}`}
-                style={{ backgroundColor: dotColor }}
-                aria-hidden="true"
+              <RiCheckboxCircleLine
+                className="h-3.5 w-3.5 shrink-0 opacity-75"
+                style={{ color: iconColor }}
               />
             )}
-            <span
-              className="shrink-0 font-medium"
-              style={{ color: 'var(--surface-foreground)' }}
-            >
-              {autoFolded ? '操作记录' : '执行中'}
-            </span>
-            <span style={{ color: 'var(--surface-muted-foreground)' }}>·</span>
-            <span
-              className="min-w-0 flex-1 truncate"
-              style={{ color: 'var(--surface-muted-foreground)' }}
-            >
-              {summaryText}
+            <span className="min-w-0 truncate">
+              <span className="font-medium text-[var(--surface-foreground)]">
+                {autoFolded ? '已完成' : '执行中'}
+              </span>
+              <span className="mx-1.5 opacity-60">·</span>
+              <span>{summaryText}</span>
             </span>
             <RiArrowDownSLine
-              className="h-3.5 w-3.5 shrink-0 transition-transform duration-150"
-              style={{
-                color: 'var(--surface-muted-foreground)',
-                transform: expanded ? 'rotate(180deg)' : 'rotate(0deg)'
-              }}
+              className={cn(
+                'h-3.5 w-3.5 shrink-0 opacity-60 transition-transform duration-150 group-hover/act:opacity-100',
+                expanded ? 'rotate-180' : 'rotate-0'
+              )}
             />
           </button>
         </Collapsible.Trigger>
 
+        {/* Clean indented timeline without outer gray box */}
         <Collapsible.Content>
-          <div
-            className="flex flex-col gap-2 border-t p-2.5"
-            style={{
-              borderColor: 'var(--tools-border, var(--interactive-border))',
-              backgroundColor: 'var(--surface-background)'
-            }}
-          >
+          <div className="ml-1.5 mt-2 flex flex-col gap-2.5 border-l border-[var(--oc-edge-muted)] pl-3.5">
             {boundedLive.hiddenCount > 0 && (
               <button
                 type="button"
                 onClick={() => setShowAllLive(true)}
-                className="self-start rounded-md border px-2 py-1 transition-colors hover:bg-[var(--interactive-hover)]"
-                style={{
-                  borderColor: 'var(--interactive-border)',
-                  backgroundColor: 'var(--surface-elevated)',
-                  color: 'var(--surface-muted-foreground)',
-                  fontSize: 'var(--text-micro, 11px)'
-                }}
+                className="self-start rounded-md border border-[var(--interactive-border)] bg-[var(--surface-muted)] px-2 py-1 text-[11px] text-[var(--surface-muted-foreground)] transition-colors hover:bg-[var(--interactive-hover)]"
               >
                 显示更早的 {boundedLive.hiddenCount} 次工具调用
               </button>
@@ -168,18 +156,9 @@ export const ChatActivityFold: React.FC<ChatActivityFoldProps> = React.memo(
             {displaySegments.map((segment) => (
               <div key={segment.key} className="flex flex-col gap-1.5">
                 {(displaySegments.length > 1 || segment.grouped) && (
-                  <div
-                    className="flex items-center gap-1.5 px-1"
-                    style={{
-                      fontSize: 'var(--text-micro, 11px)',
-                      color: 'var(--surface-muted-foreground)'
-                    }}
-                  >
+                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--surface-muted-foreground)]">
                     <span className="font-medium">{PHASE_LABELS[segment.phase]}</span>
-                    <span
-                      className="rounded-full px-1.5 tabular-nums"
-                      style={{ backgroundColor: 'var(--surface-muted)' }}
-                    >
+                    <span className="rounded-full bg-[var(--surface-muted)] px-1.5 tabular-nums">
                       {segment.parts.length}
                     </span>
                   </div>

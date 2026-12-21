@@ -7,14 +7,16 @@ import {
   formatUsd,
   type SessionTelemetry
 } from '@/chat/usageTelemetry'
+import { cn } from '@/lib/utils'
 
 export interface ContextUsagePillProps {
   telemetry: SessionTelemetry
+  variant?: 'header' | 'pill'
   onOpenWorkStatus?: () => void
 }
 
-const RING_SIZE = 18
-const RING_STROKE = 2.4
+const RING_SIZE = 16
+const RING_STROKE = 2
 const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
 
@@ -25,7 +27,7 @@ function toneColor(tone: SessionTelemetry['contextTone']): string {
 }
 
 export const ContextUsagePill: React.FC<ContextUsagePillProps> = React.memo(
-  function ContextUsagePill({ telemetry, onOpenWorkStatus }) {
+  function ContextUsagePill({ telemetry, variant = 'header', onOpenWorkStatus }) {
     const pct = telemetry.hasMeasuredContext ? Math.min(telemetry.contextPercent, 100) : 0
     const offset = RING_CIRCUMFERENCE * (1 - pct / 100)
     const color = toneColor(telemetry.contextTone)
@@ -43,11 +45,16 @@ export const ContextUsagePill: React.FC<ContextUsagePillProps> = React.memo(
             type="button"
             onClick={onOpenWorkStatus}
             aria-label="查看上下文占用与费用估算"
-            className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--interactive-border)] bg-transparent px-2 text-[11px] font-medium tabular-nums text-[var(--surface-muted-foreground)] transition-colors hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)]"
+            className={cn(
+              'inline-flex h-7 cursor-pointer items-center gap-1.5 text-[12px] font-medium tabular-nums transition-colors',
+              variant === 'header'
+                ? 'rounded-md px-2 text-[var(--surface-muted-foreground)] hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)]'
+                : 'rounded-full border border-[var(--interactive-border)] bg-transparent px-2 text-[11px] text-[var(--surface-muted-foreground)] hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)]'
+            )}
           >
             <svg
               viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}
-              className="h-3.5 w-3.5 -rotate-90 shrink-0"
+              className="h-3.5 w-3.5 shrink-0 -rotate-90"
               role="progressbar"
               aria-valuenow={telemetry.hasMeasuredContext ? Math.round(pct) : undefined}
               aria-valuemin={0}
@@ -58,7 +65,7 @@ export const ContextUsagePill: React.FC<ContextUsagePillProps> = React.memo(
                 cy={RING_SIZE / 2}
                 r={RING_RADIUS}
                 fill="none"
-                stroke="var(--interactive-border)"
+                stroke="color-mix(in srgb, var(--surface-foreground) 16%, transparent)"
                 strokeWidth={RING_STROKE}
               />
               {telemetry.hasMeasuredContext && (
@@ -77,8 +84,8 @@ export const ContextUsagePill: React.FC<ContextUsagePillProps> = React.memo(
               )}
             </svg>
             <span className="text-[var(--surface-foreground)]">{pctLabel}</span>
-            {costLabel && (
-              <span className="hidden sm:inline text-[var(--surface-muted-foreground)]">
+            {variant === 'pill' && costLabel && (
+              <span className="hidden text-[var(--surface-muted-foreground)] sm:inline">
                 · {costLabel}
               </span>
             )}
@@ -86,7 +93,7 @@ export const ContextUsagePill: React.FC<ContextUsagePillProps> = React.memo(
         </Tooltip.Trigger>
         <Tooltip.Portal>
           <Tooltip.Content
-            side="top"
+            side={variant === 'header' ? 'bottom' : 'top'}
             align="end"
             sideOffset={8}
             className="oc-glass-popover z-50 w-64 border border-[var(--oc-edge)] p-3 text-xs text-[var(--surface-foreground)]"
@@ -152,7 +159,7 @@ export const ContextUsagePill: React.FC<ContextUsagePillProps> = React.memo(
             {onOpenWorkStatus && (
               <div className="mt-2 flex items-center gap-1 border-t border-[var(--oc-edge-muted)] pt-1.5 text-[11px] text-[var(--primary-base)]">
                 <RiPulseLine className="h-3 w-3" />
-                <span>点击打开工作状态面板</span>
+                <span>点击打开上下文面板</span>
               </div>
             )}
           </Tooltip.Content>

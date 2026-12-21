@@ -10,20 +10,22 @@ import React, {
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import {
-  RiArrowDownSLine,
+  RiAddCircleLine,
   RiArrowUpLine,
+  RiChat3Line,
   RiCheckLine,
   RiCloseLine,
   RiContractUpDownLine,
-  RiCpuLine,
   RiExpandUpDownLine,
+  RiHammerLine,
   RiRefreshLine,
+  RiShieldCheckLine,
   RiShieldKeyholeLine,
+  RiShieldLine,
+  RiSparkling2Line,
   RiStopFill,
-  RiTimeLine,
-  RiToolsLine
+  RiTimeLine
 } from '@remixicon/react'
-import { ContextUsagePill } from './ContextUsagePill'
 import type { SessionTelemetry } from '@/chat/usageTelemetry'
 import {
   PROVIDER_IDS,
@@ -39,6 +41,7 @@ import {
   CHAT_MAX_FRAME,
   type ConnState
 } from '@/chat/useChatStream'
+import { cn } from '@/lib/utils'
 
 export interface ChatComposerHandle {
   focus: () => void
@@ -65,7 +68,7 @@ const SLASH_COMMANDS: readonly SlashCommandItem[] = [
   { id: 'clear', command: '/clear', description: '清空当前会话消息' },
   { id: 'new', command: '/new', description: '新建对话会话' },
   { id: 'mode', command: '/mode', description: '开关工具调用模式' },
-  { id: 'status', command: '/status', description: '打开工作状态与遥测面板' },
+  { id: 'status', command: '/status', description: '打开上下文与遥测面板' },
   { id: 'files', command: '/files', description: '打开文件面板' },
   { id: 'git', command: '/git', description: '打开 Git 面板' },
   { id: 'preview', command: '/preview', description: '打开预览面板' },
@@ -144,9 +147,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
     onQueue,
     onCancel,
     onSlashCommand,
-    onEnsureFiles,
-    telemetry,
-    onOpenWorkStatus
+    onEnsureFiles
   },
   ref
 ) {
@@ -163,7 +164,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
   const [popupIndex, setPopupIndex] = useState(0)
   const [mentionRange, setMentionRange] = useState<{ start: number; end: number } | null>(null)
 
-  const [modelOpen, setModelOpen] = useState(false)
+  const [engineMenuOpen, setEngineMenuOpen] = useState(false)
   const [modelDraft, setModelDraft] = useState(activeModel)
   const [modelError, setModelError] = useState('')
 
@@ -269,7 +270,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
                 ? '正在加载会话…'
                 : turnActive
                   ? '正在回复… 输入内容可加入排队（连按两次 Esc 停止）'
-                  : `向 ${PROVIDER_LABELS[activeProvider]} 提问…（@ 引用文件，/ 快捷命令）`
+                  : '规划、构建或提问。@ 提及文件，/ 快捷命令'
 
   const fileMatches = useMemo(() => {
     if (popupMode !== 'file') return []
@@ -308,7 +309,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
       return
     }
     el.style.height = 'auto'
-    el.style.height = `${Math.min(180, Math.max(44, el.scrollHeight))}px`
+    el.style.height = `${Math.min(180, Math.max(40, el.scrollHeight))}px`
   }, [expanded])
 
   useEffect(() => {
@@ -350,6 +351,22 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
     }
 
     closePopup()
+  }
+
+  const triggerFileMention = () => {
+    const el = textareaRef.current
+    const needsSpace = value.length > 0 && !/\s$/.test(value)
+    const nextVal = `${value}${needsSpace ? ' ' : ''}@`
+    onChange(nextVal)
+    onEnsureFiles()
+    window.requestAnimationFrame(() => {
+      const target = textareaRef.current ?? el
+      if (!target) return
+      target.focus()
+      const pos = nextVal.length
+      target.setSelectionRange(pos, pos)
+      updatePopup(target, nextVal)
+    })
   }
 
   const applyFileMention = (path: string) => {
@@ -524,7 +541,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
     }
     setModelError('')
     onChangeModel(trimmed)
-    setModelOpen(false)
+    setEngineMenuOpen(false)
   }
 
   const availabilityDotColor = (info?: ProviderInfo) => {
@@ -532,29 +549,27 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
     return info.available ? 'var(--status-success)' : 'var(--status-error)'
   }
 
+  const permissionLabel = !effectiveTools
+    ? '仅对话（禁用工具）'
+    : autoReadEnabled
+      ? '自动放行只读'
+      : '每次询问'
+
+  const primaryEnabled =
+    actionKind === 'send' ? canSendNow : actionKind === 'queue' ? canQueueNow : !cancelling
+
   return (
     <Tooltip.Provider delayDuration={250}>
       <div className="relative flex flex-col gap-1.5">
         {popupMode !== 'none' && (
           <div
-            className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-30 max-h-60 overflow-y-auto rounded-xl border p-1 backdrop-blur-md"
-            style={{
-              borderColor: 'var(--interactive-border)',
-              backgroundColor: 'color-mix(in srgb, var(--surface-elevated) 96%, transparent)',
-              boxShadow: 'var(--oc-elevation-floating)'
-            }}
+            className="oc-glass-popover absolute bottom-[calc(100%+8px)] left-0 right-0 z-30 max-h-60 overflow-y-auto border border-[var(--oc-edge)] p-1"
             role="listbox"
             aria-label={popupMode === 'file' ? '工作区文件建议' : '斜杠命令'}
           >
             {popupMode === 'file' ? (
               fileMatches.length === 0 ? (
-                <div
-                  className="px-3 py-2"
-                  style={{
-                    fontSize: 'var(--text-meta, 12px)',
-                    color: 'var(--surface-muted-foreground)'
-                  }}
-                >
+                <div className="px-3 py-2 text-xs text-[var(--surface-muted-foreground)]">
                   {filesLoading ? '正在索引工作区文件…' : '没有匹配的文件'}
                 </div>
               ) : (
@@ -568,26 +583,17 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
                       e.preventDefault()
                       applyFileMention(file)
                     }}
-                    className="flex w-full items-center rounded-lg px-3 py-1.5 text-left font-mono transition-colors"
-                    style={{
-                      fontSize: 'var(--text-meta, 12px)',
-                      color: 'var(--surface-foreground)',
-                      backgroundColor:
-                        idx === popupIndex ? 'var(--interactive-hover)' : 'transparent'
-                    }}
+                    className={cn(
+                      'flex w-full cursor-pointer items-center rounded-lg px-3 py-1.5 text-left font-mono text-xs text-[var(--surface-foreground)] transition-colors',
+                      idx === popupIndex ? 'bg-[var(--interactive-hover)]' : 'bg-transparent'
+                    )}
                   >
                     <span className="truncate">{file}</span>
                   </button>
                 ))
               )
             ) : slashMatches.length === 0 ? (
-              <div
-                className="px-3 py-2"
-                style={{
-                  fontSize: 'var(--text-meta, 12px)',
-                  color: 'var(--surface-muted-foreground)'
-                }}
-              >
+              <div className="px-3 py-2 text-xs text-[var(--surface-muted-foreground)]">
                 没有匹配的命令
               </div>
             ) : (
@@ -601,36 +607,32 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
                     e.preventDefault()
                     applySlashCommand(item)
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-left transition-colors"
-                  style={{
-                    fontSize: 'var(--text-meta, 12px)',
-                    backgroundColor:
-                      idx === popupIndex ? 'var(--interactive-hover)' : 'transparent'
-                  }}
+                  className={cn(
+                    'flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-xs transition-colors',
+                    idx === popupIndex ? 'bg-[var(--interactive-hover)]' : 'bg-transparent'
+                  )}
                 >
-                  <span
-                    className="shrink-0 font-mono font-semibold"
-                    style={{ color: 'var(--primary-base)' }}
-                  >
+                  <span className="shrink-0 font-mono font-semibold text-[var(--primary-base)]">
                     {item.command}
                   </span>
-                  <span style={{ color: 'var(--surface-muted-foreground)' }}>
-                    {item.description}
-                  </span>
+                  <span className="text-[var(--surface-muted-foreground)]">{item.description}</span>
                 </button>
               ))
             )}
           </div>
         )}
 
-        {/* Floating raised composer card */}
-        <div className="oc-composer-sheen relative flex flex-col gap-2 rounded-2xl p-2.5 transition-shadow focus-within:ring-1 focus-within:ring-[color-mix(in_srgb,var(--primary-base)_45%,transparent)]">
+        {/* OpenChamber pure warm-white raised composer card */}
+        <div className="oc-composer-card group/composer relative flex flex-col gap-2 rounded-2xl px-3.5 pb-2.5 pt-3">
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
             title={expanded ? '收起输入框' : '展开多行输入'}
             aria-label={expanded ? '收起输入框' : '展开多行输入'}
-            className="oc-quiet-icon absolute right-2 top-2 z-10 inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md opacity-60 hover:opacity-100"
+            className={cn(
+              'oc-quiet-icon absolute right-2 top-2 z-10 inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-opacity',
+              expanded ? 'opacity-80' : 'opacity-0 group-hover/composer:opacity-65 hover:!opacity-100'
+            )}
           >
             {expanded ? (
               <RiContractUpDownLine className="h-3.5 w-3.5" />
@@ -638,18 +640,13 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
               <RiExpandUpDownLine className="h-3.5 w-3.5" />
             )}
           </button>
+
           {snippets.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 px-1">
+            <div className="flex flex-wrap gap-1.5">
               {snippets.map((snippet) => (
                 <div
                   key={snippet.id}
-                  className="flex max-w-full flex-wrap items-center gap-1 rounded-lg border px-2 py-0.5"
-                  style={{
-                    borderColor: 'var(--interactive-border)',
-                    backgroundColor: 'var(--surface-muted)',
-                    fontSize: 'var(--text-micro, 11px)',
-                    color: 'var(--surface-foreground)'
-                  }}
+                  className="flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-[var(--interactive-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] text-[var(--surface-foreground)]"
                 >
                   <button
                     type="button"
@@ -660,7 +657,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
                         )
                       )
                     }
-                    className="bg-transparent"
+                    className="cursor-pointer bg-transparent"
                   >
                     粘贴片段 · {snippet.lines} 行
                   </button>
@@ -669,16 +666,13 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
                     onClick={() =>
                       setSnippets((prev) => prev.filter((s) => s.id !== snippet.id))
                     }
-                    className="hover:text-[var(--status-error)]"
+                    className="cursor-pointer hover:text-[var(--status-error)]"
                     aria-label="移除粘贴片段"
                   >
                     <RiCloseLine className="h-3 w-3" />
                   </button>
                   {snippet.expanded && (
-                    <pre
-                      className="mt-1 max-h-28 w-full overflow-auto whitespace-pre-wrap rounded p-2 font-mono"
-                      style={{ backgroundColor: 'var(--surface-background)' }}
-                    >
+                    <pre className="mt-1 max-h-28 w-full overflow-auto whitespace-pre-wrap rounded bg-[var(--surface-background)] p-2 font-mono">
                       {snippet.text}
                     </pre>
                   )}
@@ -705,348 +699,303 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
             rows={1}
             placeholder={placeholder}
             aria-label="消息输入框"
-            className="w-full resize-none border-0 bg-transparent py-1 pl-1.5 pr-8 outline-none disabled:cursor-not-allowed disabled:opacity-55"
+            className="w-full resize-none border-0 bg-transparent py-0.5 pr-6 text-[14px] leading-[1.55] text-[var(--surface-foreground)] outline-none placeholder:text-[color-mix(in_srgb,var(--surface-muted-foreground)_72%,transparent)] disabled:cursor-not-allowed disabled:opacity-55"
             style={{
-              minHeight: expanded ? '260px' : '44px',
-              maxHeight: expanded ? '360px' : '180px',
-              fontSize: 'var(--text-markdown, 14px)',
-              lineHeight: '1.55',
-              color: 'var(--surface-foreground)'
+              minHeight: expanded ? '260px' : '40px',
+              maxHeight: expanded ? '360px' : '180px'
             }}
           />
 
-          <div className="flex flex-wrap items-center gap-1.5 px-1">
-            {/* 4-CLI Engine Selector Pill */}
-            <DropdownMenu.Root>
+          {/* Bottom Toolbar — OpenChamber 1:1 left icons / right inline text controls */}
+          <div className="flex items-center justify-between gap-2">
+            {/* Left quiet icon buttons */}
+            <div className="flex items-center gap-0.5">
               <Tooltip.Root>
                 <Tooltip.Trigger asChild>
-                  <DropdownMenu.Trigger asChild>
-                    <button
-                      type="button"
-                      className="inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 font-medium transition-colors hover:bg-[var(--interactive-hover)]"
-                      style={{
-                        borderColor: 'var(--interactive-border)',
-                        backgroundColor: 'var(--surface-muted)',
-                        color: 'var(--surface-foreground)',
-                        fontSize: 'var(--text-micro, 11px)'
-                      }}
-                      aria-label="选择 CLI 引擎"
-                    >
-                      <span
-                        className="h-1.5 w-1.5 rounded-full"
-                        style={{ backgroundColor: availabilityDotColor(activeInfo) }}
-                      />
-                      <span>{activeInfo?.label || PROVIDER_SHORT[activeProvider]}</span>
-                      <RiArrowDownSLine className="h-3.5 w-3.5 opacity-70" />
-                    </button>
-                  </DropdownMenu.Trigger>
+                  <button
+                    type="button"
+                    disabled={!canType && !turnActive}
+                    onClick={triggerFileMention}
+                    aria-label="引用工作区文件"
+                    className="oc-quiet-icon inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full disabled:opacity-40"
+                  >
+                    <RiAddCircleLine className="h-[17px] w-[17px]" />
+                  </button>
                 </Tooltip.Trigger>
                 <Tooltip.Portal>
                   <Tooltip.Content
+                    side="top"
                     sideOffset={6}
-                    className="z-50 rounded-lg border px-2.5 py-1.5"
-                    style={{
-                      borderColor: 'var(--interactive-border)',
-                      backgroundColor: 'var(--surface-elevated)',
-                      color: 'var(--surface-foreground)',
-                      fontSize: 'var(--text-micro, 11px)',
-                      boxShadow: 'var(--oc-elevation-floating)'
-                    }}
+                    className="oc-glass-popover z-50 border border-[var(--oc-edge)] px-2 py-1 text-xs"
                   >
-                    {activeInfo
-                      ? `${activeInfo.label} · ${activeInfo.available ? '可用' : '不可用'}${
-                          activeInfo.version ? ` · v${activeInfo.version}` : ''
-                        }`
-                      : `${PROVIDER_LABELS[activeProvider]}（检测中…）`}
+                    引用工作区文件 (@)
                   </Tooltip.Content>
                 </Tooltip.Portal>
               </Tooltip.Root>
 
-              <DropdownMenu.Portal>
-                <DropdownMenu.Content
-                  side="top"
-                  align="start"
-                  sideOffset={8}
-                  className="z-50 min-w-56 rounded-xl border p-1.5 backdrop-blur-md"
-                  style={{
-                    borderColor: 'var(--interactive-border)',
-                    backgroundColor: 'color-mix(in srgb, var(--surface-elevated) 96%, transparent)',
-                    boxShadow: 'var(--oc-elevation-floating)'
-                  }}
-                >
-                  <div className="flex items-center justify-between px-2 py-1">
-                    <span
-                      className="font-medium tracking-wider"
-                      style={{
-                        fontSize: '10px',
-                        color: 'var(--surface-muted-foreground)'
-                      }}
-                    >
-                      CLI 引擎
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onRefreshProviders()
-                      }}
-                      className="inline-flex h-5 w-5 items-center justify-center rounded transition-colors hover:bg-[var(--interactive-hover)]"
-                      style={{ color: 'var(--surface-muted-foreground)' }}
-                      title="刷新引擎状态"
-                      aria-label="刷新引擎状态"
-                    >
-                      <RiRefreshLine className="h-3 w-3" />
-                    </button>
-                  </div>
-                  {PROVIDER_IDS.map((id) => {
-                    const info = providerMap.get(id)
-                    const selected = id === activeProvider
-                    return (
-                      <DropdownMenu.Item
-                        key={id}
-                        onSelect={() => onSelectProvider(id)}
-                        className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 outline-none data-[highlighted]:bg-[var(--interactive-hover)]"
-                        style={{
-                          fontSize: 'var(--text-meta, 12px)',
-                          color: 'var(--surface-foreground)'
-                        }}
+              {supportsTools && (
+                <DropdownMenu.Root>
+                  <Tooltip.Root>
+                    <Tooltip.Trigger asChild>
+                      <DropdownMenu.Trigger asChild>
+                        <button
+                          type="button"
+                          disabled={!canChooseMode}
+                          aria-label={`权限：${permissionLabel}`}
+                          className={cn(
+                            'inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-[var(--interactive-hover)] disabled:opacity-40',
+                            !effectiveTools
+                              ? 'text-[var(--surface-muted-foreground)]'
+                              : autoReadEnabled
+                                ? 'text-[var(--status-success)]'
+                                : 'text-[var(--surface-muted-foreground)] hover:text-[var(--surface-foreground)]'
+                          )}
+                        >
+                          {!effectiveTools ? (
+                            <RiShieldLine className="h-[16px] w-[16px]" />
+                          ) : autoReadEnabled ? (
+                            <RiShieldCheckLine className="h-[16px] w-[16px]" />
+                          ) : (
+                            <RiShieldKeyholeLine className="h-[16px] w-[16px]" />
+                          )}
+                        </button>
+                      </DropdownMenu.Trigger>
+                    </Tooltip.Trigger>
+                    <Tooltip.Portal>
+                      <Tooltip.Content
+                        side="top"
+                        sideOffset={6}
+                        className="oc-glass-popover z-50 border border-[var(--oc-edge)] px-2 py-1 text-xs"
                       >
-                        <span
-                          className="h-2 w-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: availabilityDotColor(info) }}
-                        />
-                        <div className="flex min-w-0 flex-1 flex-col">
-                          <span className="truncate font-medium">
-                            {info?.label || PROVIDER_LABELS[id]}
-                          </span>
-                          <span
-                            className="truncate"
-                            style={{
-                              fontSize: '10px',
-                              color: 'var(--surface-muted-foreground)'
-                            }}
-                          >
-                            {info
-                              ? info.available
-                                ? info.version || '可用'
-                                : '未安装 / 不可用'
-                              : '状态未知'}
-                          </span>
-                        </div>
-                        {selected && (
-                          <RiCheckLine
-                            className="h-3.5 w-3.5 shrink-0"
-                            style={{ color: 'var(--primary-base)' }}
-                          />
+                        权限：{permissionLabel}
+                      </Tooltip.Content>
+                    </Tooltip.Portal>
+                  </Tooltip.Root>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.Content
+                      side="top"
+                      align="start"
+                      sideOffset={8}
+                      className="oc-glass-popover z-50 min-w-52 border border-[var(--oc-edge)] p-1 text-xs"
+                    >
+                      <DropdownMenu.Label className="px-2 py-1 text-[10.5px] font-medium text-[var(--surface-muted-foreground)]">
+                        工具执行权限
+                      </DropdownMenu.Label>
+                      <DropdownMenu.Item
+                        onSelect={() => {
+                          onToggleTools(true)
+                          onToggleAutoRead(false)
+                        }}
+                        className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 outline-none data-[highlighted]:bg-[var(--interactive-hover)]"
+                      >
+                        <span>每次询问</span>
+                        {effectiveTools && !autoReadEnabled && (
+                          <RiCheckLine className="h-3.5 w-3.5 text-[var(--primary-base)]" />
                         )}
                       </DropdownMenu.Item>
-                    )
-                  })}
-                </DropdownMenu.Content>
-              </DropdownMenu.Portal>
-            </DropdownMenu.Root>
-
-            {/* Optional Model Input Pill */}
-            <div className="relative">
-              <button
-                type="button"
-                disabled={!canChooseMode}
-                onClick={() => setModelOpen((v) => !v)}
-                className="inline-flex h-7 max-w-44 items-center gap-1 rounded-full border px-2.5 transition-colors hover:bg-[var(--interactive-hover)] disabled:cursor-not-allowed disabled:opacity-55"
-                style={{
-                  borderColor: activeModel ? 'var(--primary-base)' : 'var(--interactive-border)',
-                  backgroundColor: 'transparent',
-                  color: activeModel ? 'var(--primary-base)' : 'var(--surface-muted-foreground)',
-                  fontSize: 'var(--text-micro, 11px)'
-                }}
-                title="自定义模型 ID（可选）"
-              >
-                <RiCpuLine className="h-3 w-3 shrink-0" />
-                <span className="truncate font-mono">{activeModel || '默认模型'}</span>
-              </button>
-              {modelOpen && (
-                <div
-                  className="absolute bottom-[calc(100%+8px)] left-0 z-40 w-64 rounded-xl border p-2.5 backdrop-blur-md"
-                  style={{
-                    borderColor: 'var(--interactive-border)',
-                    backgroundColor: 'var(--surface-elevated)',
-                    boxShadow: 'var(--oc-elevation-floating)'
-                  }}
-                >
-                  <label
-                    className="mb-1 block font-medium"
-                    style={{
-                      fontSize: 'var(--text-micro, 11px)',
-                      color: 'var(--surface-muted-foreground)'
-                    }}
-                  >
-                    指定模型（可选）
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={modelDraft}
-                      onChange={(e) => {
-                        setModelDraft(e.target.value)
-                        setModelError('')
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault()
-                          applyModelDraft()
-                        } else if (e.key === 'Escape') {
-                          setModelOpen(false)
-                        }
-                      }}
-                      placeholder="例如 sonnet、gpt-5、o3"
-                      className="h-7 min-w-0 flex-1 rounded-md border px-2 font-mono outline-none focus:border-[var(--primary-base)]"
-                      style={{
-                        borderColor: 'var(--interactive-border)',
-                        backgroundColor: 'var(--surface-background)',
-                        color: 'var(--surface-foreground)',
-                        fontSize: 'var(--text-micro, 11px)'
-                      }}
-                      autoFocus
-                    />
-                    <button
-                      type="button"
-                      onClick={applyModelDraft}
-                      className="h-7 rounded-md px-2 font-medium"
-                      style={{
-                        backgroundColor: 'var(--primary-base)',
-                        color: 'var(--primary-foreground, #ffffff)',
-                        fontSize: 'var(--text-micro, 11px)'
-                      }}
-                    >
-                      应用
-                    </button>
-                  </div>
-                  {modelError && (
-                    <p
-                      className="mt-1"
-                      style={{ fontSize: '10px', color: 'var(--status-error)' }}
-                    >
-                      {modelError}
-                    </p>
-                  )}
-                  {activeModel && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setModelDraft('')
-                        onChangeModel('')
-                        setModelOpen(false)
-                      }}
-                      className="mt-1.5 hover:underline"
-                      style={{
-                        fontSize: '10px',
-                        color: 'var(--surface-muted-foreground)'
-                      }}
-                    >
-                      恢复引擎默认模型
-                    </button>
-                  )}
-                </div>
+                      {supportsApproval && (
+                        <DropdownMenu.Item
+                          onSelect={() => {
+                            onToggleTools(true)
+                            onToggleAutoRead(true)
+                          }}
+                          className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 outline-none data-[highlighted]:bg-[var(--interactive-hover)]"
+                        >
+                          <span>自动放行只读工具</span>
+                          {effectiveTools && autoReadEnabled && (
+                            <RiCheckLine className="h-3.5 w-3.5 text-[var(--status-success)]" />
+                          )}
+                        </DropdownMenu.Item>
+                      )}
+                      <DropdownMenu.Item
+                        onSelect={() => onToggleTools(false)}
+                        className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 outline-none data-[highlighted]:bg-[var(--interactive-hover)]"
+                      >
+                        <span>仅对话（禁用工具）</span>
+                        {!effectiveTools && (
+                          <RiCheckLine className="h-3.5 w-3.5 text-[var(--primary-base)]" />
+                        )}
+                      </DropdownMenu.Item>
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Root>
               )}
-            </div>
 
-            {/* Tools toggle pill (respects provider capability) */}
-            {supportsTools && (
-              <button
-                type="button"
-                disabled={!canChooseMode}
-                aria-pressed={effectiveTools}
-                onClick={() => onToggleTools(!toolsEnabled)}
-                className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-medium transition-colors hover:bg-[var(--interactive-hover)] disabled:cursor-not-allowed disabled:opacity-55"
-                style={{
-                  borderColor: effectiveTools
-                    ? 'var(--primary-base)'
-                    : 'var(--interactive-border)',
-                  backgroundColor: effectiveTools
-                    ? 'color-mix(in srgb, var(--primary-base) 12%, transparent)'
-                    : 'transparent',
-                  color: effectiveTools
-                    ? 'var(--primary-base)'
-                    : 'var(--surface-muted-foreground)',
-                  fontSize: 'var(--text-micro, 11px)'
-                }}
-                title="允许 CLI 代理调用工作区工具"
-              >
-                <RiToolsLine className="h-3 w-3" />
-                <span>工具</span>
-              </button>
-            )}
-
-            {/* Auto-Read toggle pill (only when tools enabled and approval supported) */}
-            {effectiveTools && supportsApproval && (
-              <button
-                type="button"
-                disabled={!canChooseMode}
-                aria-pressed={autoReadEnabled}
-                onClick={() => onToggleAutoRead(!autoReadEnabled)}
-                className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 transition-colors hover:bg-[var(--interactive-hover)] disabled:cursor-not-allowed disabled:opacity-55"
-                style={{
-                  borderColor: autoReadEnabled
-                    ? 'var(--status-success)'
-                    : 'var(--interactive-border)',
-                  backgroundColor: autoReadEnabled
-                    ? 'color-mix(in srgb, var(--status-success) 12%, transparent)'
-                    : 'transparent',
-                  color: autoReadEnabled
-                    ? 'var(--status-success)'
-                    : 'var(--surface-muted-foreground)',
-                  fontSize: 'var(--text-micro, 11px)'
-                }}
-                title="自动放行 Read / Glob / Grep；写入、编辑与命令执行仍需审批"
-              >
-                <RiShieldKeyholeLine className="h-3 w-3" />
-                <span>自动只读</span>
-              </button>
-            )}
-
-            {/* Right status hint + context pill + action button */}
-            <div className="ml-auto flex items-center gap-1.5">
-              {telemetry && (
-                <ContextUsagePill
-                  telemetry={telemetry}
-                  onOpenWorkStatus={onOpenWorkStatus}
-                />
-              )}
-              {escArmed ? (
-                <span
-                  style={{
-                    fontSize: 'var(--text-micro, 11px)',
-                    color: 'var(--status-warning)'
-                  }}
-                >
+              {escArmed && (
+                <span className="ml-1 text-[11px] text-[var(--status-warning)]">
                   再按一次 Esc 停止回复
                 </span>
-              ) : showCount ? (
+              )}
+              {!escArmed && showCount && (
                 <span
-                  className="tabular-nums"
-                  style={{
-                    fontSize: 'var(--text-micro, 11px)',
-                    color:
-                      bytes > CHAT_MAX_BYTES
-                        ? 'var(--status-error)'
-                        : 'var(--surface-muted-foreground)'
-                  }}
+                  className={cn(
+                    'ml-1 text-[11px] tabular-nums',
+                    bytes > CHAT_MAX_BYTES
+                      ? 'text-[var(--status-error)]'
+                      : 'text-[var(--surface-muted-foreground)]'
+                  )}
                 >
                   {bytes} / {CHAT_MAX_BYTES} B
                 </span>
-              ) : null}
+              )}
+            </div>
+
+            {/* Right borderless inline engine/model + mode toggle + circular send */}
+            <div className="flex min-w-0 items-center gap-1">
+              <DropdownMenu.Root open={engineMenuOpen} onOpenChange={setEngineMenuOpen}>
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    aria-label="选择 CLI 引擎与模型"
+                    className="inline-flex h-7 min-w-0 max-w-[260px] cursor-pointer items-center gap-1 rounded-lg px-2 text-[12px] font-medium text-[var(--surface-foreground)] transition-colors hover:bg-[var(--interactive-hover)]"
+                  >
+                    <RiSparkling2Line
+                      className="h-3.5 w-3.5 shrink-0"
+                      style={{ color: availabilityDotColor(activeInfo) === 'var(--status-error)' ? 'var(--status-error)' : 'var(--surface-muted-foreground)' }}
+                    />
+                    <span className="truncate">{activeInfo?.label || PROVIDER_SHORT[activeProvider]}</span>
+                    <span className="text-[var(--surface-muted-foreground)] opacity-50">/</span>
+                    <span className="truncate font-mono text-[11.5px] text-[var(--primary-base)]">
+                      {activeModel || '默认'}
+                    </span>
+                  </button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    side="top"
+                    align="end"
+                    sideOffset={8}
+                    className="oc-glass-popover z-50 w-64 border border-[var(--oc-edge)] p-1.5"
+                  >
+                    <div className="flex items-center justify-between px-2 py-1">
+                      <span className="text-[10.5px] font-medium text-[var(--surface-muted-foreground)]">
+                        CLI 引擎
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onRefreshProviders()
+                        }}
+                        className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--surface-muted-foreground)] hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)]"
+                        title="刷新引擎状态"
+                        aria-label="刷新引擎状态"
+                      >
+                        <RiRefreshLine className="h-3 w-3" />
+                      </button>
+                    </div>
+                    {PROVIDER_IDS.map((id) => {
+                      const info = providerMap.get(id)
+                      const selected = id === activeProvider
+                      return (
+                        <DropdownMenu.Item
+                          key={id}
+                          onSelect={() => onSelectProvider(id)}
+                          className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-[var(--surface-foreground)] outline-none data-[highlighted]:bg-[var(--interactive-hover)]"
+                        >
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: availabilityDotColor(info) }}
+                          />
+                          <div className="flex min-w-0 flex-1 flex-col">
+                            <span className="truncate font-medium">
+                              {info?.label || PROVIDER_LABELS[id]}
+                            </span>
+                            <span className="truncate text-[10px] text-[var(--surface-muted-foreground)]">
+                              {info
+                                ? info.available
+                                  ? info.version || '可用'
+                                  : '未安装 / 不可用'
+                                : '检测中'}
+                            </span>
+                          </div>
+                          {selected && (
+                            <RiCheckLine className="h-3.5 w-3.5 shrink-0 text-[var(--primary-base)]" />
+                          )}
+                        </DropdownMenu.Item>
+                      )
+                    })}
+
+                    <DropdownMenu.Separator className="my-1.5 h-px bg-[var(--oc-edge-muted)]" />
+                    <div
+                      className="px-2 pb-1 pt-0.5"
+                      onKeyDown={(e) => e.stopPropagation()}
+                    >
+                      <label className="mb-1 block text-[10.5px] font-medium text-[var(--surface-muted-foreground)]">
+                        自定义模型 ID（可选）
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={modelDraft}
+                          disabled={!canChooseMode}
+                          onChange={(e) => {
+                            setModelDraft(e.target.value)
+                            setModelError('')
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              applyModelDraft()
+                            }
+                          }}
+                          placeholder="默认模型"
+                          className="h-7 min-w-0 flex-1 rounded-md border border-[var(--interactive-border)] bg-[var(--surface-background)] px-2 font-mono text-[11px] text-[var(--surface-foreground)] outline-none focus:border-[var(--primary-base)]"
+                        />
+                        <button
+                          type="button"
+                          disabled={!canChooseMode}
+                          onClick={applyModelDraft}
+                          className="h-7 cursor-pointer rounded-md bg-[var(--primary-base)] px-2 text-[11px] font-medium text-[var(--primary-foreground)] disabled:opacity-45"
+                        >
+                          应用
+                        </button>
+                      </div>
+                      {modelError && (
+                        <p className="m-0 mt-1 text-[10px] text-[var(--status-error)]">{modelError}</p>
+                      )}
+                      {activeModel && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModelDraft('')
+                            onChangeModel('')
+                            setEngineMenuOpen(false)
+                          }}
+                          className="mt-1 cursor-pointer text-[10.5px] text-[var(--surface-muted-foreground)] hover:underline"
+                        >
+                          恢复默认模型
+                        </button>
+                      )}
+                    </div>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
+
+              {supportsTools && (
+                <button
+                  type="button"
+                  disabled={!canChooseMode}
+                  aria-pressed={effectiveTools}
+                  onClick={() => onToggleTools(!toolsEnabled)}
+                  title={effectiveTools ? '当前为开发模式（可调用工具）' : '当前为纯对话模式'}
+                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2 text-[12px] font-medium text-[var(--surface-muted-foreground)] transition-colors hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)] disabled:opacity-45"
+                >
+                  {effectiveTools ? (
+                    <RiHammerLine className="h-3.5 w-3.5" />
+                  ) : (
+                    <RiChat3Line className="h-3.5 w-3.5" />
+                  )}
+                  <span className="hidden sm:inline">{effectiveTools ? '开发' : '对话'}</span>
+                </button>
+              )}
 
               {turnActive && actionKind !== 'stop' && (
                 <button
                   type="button"
                   disabled={cancelling}
                   onClick={onCancel}
-                  className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-medium transition-colors hover:bg-[var(--interactive-hover)] disabled:opacity-45"
-                  style={{
-                    borderColor: 'var(--interactive-border)',
-                    color: 'var(--surface-foreground)',
-                    fontSize: 'var(--text-micro, 11px)'
-                  }}
+                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--interactive-border)] px-2 text-[11px] font-medium text-[var(--surface-foreground)] transition-colors hover:bg-[var(--interactive-hover)] disabled:opacity-45"
                 >
                   <RiStopFill className="h-3 w-3" />
                   <span>停止</span>
@@ -1056,27 +1005,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
               <button
                 type="button"
                 onClick={triggerPrimaryAction}
-                disabled={
-                  actionKind === 'send'
-                    ? !canSendNow
-                    : actionKind === 'queue'
-                      ? !canQueueNow
-                      : cancelling
-                }
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full transition-all hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-65"
-                style={{
-                  backgroundColor:
-                    actionKind === 'stop'
-                      ? 'var(--status-error)'
-                      : (actionKind === 'send' ? canSendNow : actionKind === 'queue' ? canQueueNow : !cancelling)
-                        ? 'var(--primary-base)'
-                        : 'color-mix(in srgb, var(--surface-foreground) 12%, var(--surface-elevated))',
-                  color:
-                    actionKind === 'stop' || (actionKind === 'send' ? canSendNow : actionKind === 'queue' ? canQueueNow : !cancelling)
-                      ? 'var(--primary-foreground, #ffffff)'
-                      : 'var(--surface-muted-foreground)',
-                  boxShadow: 'var(--oc-elevation-button)'
-                }}
+                disabled={!primaryEnabled}
                 aria-label={
                   actionKind === 'stop'
                     ? '停止回复'
@@ -1091,11 +1020,19 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
                       ? '加入排队'
                       : '发送 (Enter)'
                 }
+                className={cn(
+                  'ml-0.5 inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed',
+                  actionKind === 'stop'
+                    ? 'bg-[var(--status-error)] text-white hover:opacity-90'
+                    : primaryEnabled
+                      ? 'bg-[var(--primary-base)] text-[var(--primary-foreground)] hover:opacity-90'
+                      : 'bg-[color-mix(in_srgb,var(--surface-foreground)_9%,transparent)] text-[var(--surface-muted-foreground)] opacity-60'
+                )}
               >
                 {actionKind === 'stop' ? (
-                  <RiStopFill className="h-4 w-4" />
+                  <RiStopFill className="h-3.5 w-3.5" />
                 ) : actionKind === 'queue' ? (
-                  <RiTimeLine className="h-4 w-4" />
+                  <RiTimeLine className="h-3.5 w-3.5" />
                 ) : (
                   <RiArrowUpLine className="h-4 w-4" />
                 )}
@@ -1105,11 +1042,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
         </div>
 
         {draftError && (
-          <p
-            className="m-0 px-2"
-            style={{ fontSize: 'var(--text-micro, 11px)', color: 'var(--status-error)' }}
-            role="alert"
-          >
+          <p className="m-0 px-2 text-[11px] text-[var(--status-error)]" role="alert">
             {draftError}
           </p>
         )}
