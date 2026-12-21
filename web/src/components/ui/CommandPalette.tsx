@@ -164,7 +164,7 @@ export function CommandPalette({
               </Command.Group>
 
               {providers.length > 0 && onSelectProvider && (
-                <Command.Group heading="切换 CLI 提供方">
+                <Command.Group heading="切换或用指定引擎新建对话">
                   {providers.map((item) => {
                     const label = item.label || item.name || item.id
                     const isCurrent = item.id === activeProvider

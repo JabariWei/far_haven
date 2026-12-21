@@ -74,6 +74,7 @@ export interface WorkStatusSidebarProps {
   extensionPendingKey?: string | null
   extensionNotice?: ExtensionNotice | null
   telemetry: SessionTelemetry
+  hasTurns?: boolean
   onSelectProvider: (id: ProviderId) => void
   onRefreshProviders: () => void
   onRefreshCatalog?: (provider?: ProviderId, refresh?: boolean) => void
@@ -411,6 +412,7 @@ export function WorkStatusSidebar({
   extensionPendingKey = null,
   extensionNotice = null,
   telemetry,
+  hasTurns = false,
   onSelectProvider,
   onRefreshProviders,
   onRefreshCatalog,
@@ -1219,8 +1221,18 @@ export function WorkStatusSidebar({
                     leading={dot}
                     label={p.label || PROVIDER_LABELS[p.id]}
                     muted={!p.available && !isActive}
-                    title={p.version ? `${p.label} ${p.version}` : p.available ? p.label : '未检测到 CLI'}
-                    onClick={p.available ? () => onSelectProvider(p.id) : undefined}
+                    title={
+                      isActive
+                        ? p.version
+                          ? `${p.label} ${p.version}`
+                          : p.label
+                        : p.available
+                          ? hasTurns
+                            ? `用 ${p.label || PROVIDER_LABELS[p.id]} 新建对话${p.version ? `（${p.version}）` : ''}`
+                            : `切换为 ${p.label || PROVIDER_LABELS[p.id]}${p.version ? `（${p.version}）` : ''}`
+                          : '未检测到 CLI'
+                    }
+                    onClick={p.available && !isActive ? () => onSelectProvider(p.id) : undefined}
                     value={
                       <span className="flex min-w-0 items-center gap-1">
                         {p.transport && p.transport !== 'cli' && (

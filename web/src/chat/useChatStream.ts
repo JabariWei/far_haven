@@ -2133,7 +2133,11 @@ export function useChatStream(instanceName: string) {
       const frame: Record<string, unknown> = { type: 'create', title: cleanTitle }
       const chosenProvider = provider ?? activeProviderRef.current
       if (chosenProvider && isProviderId(chosenProvider)) frame.provider = chosenProvider
-      const chosenModel = (model ?? activeModelRef.current).trim()
+      const fallbackModel =
+        chosenProvider === activeProviderRef.current
+          ? activeModelRef.current
+          : readProviderPrefs(instanceRef.current, chosenProvider).model
+      const chosenModel = (model ?? fallbackModel).trim()
       if (chosenModel && isModelId(chosenModel)) frame.model = chosenModel
       return sendMenuFrame(frame, true)
     },

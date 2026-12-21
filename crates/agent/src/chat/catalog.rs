@@ -17,6 +17,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const OPENCODE_MODELS_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const EXTENSION_ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_PROBE_STDOUT_BYTES: usize = 256 * 1024;
 const MAX_PROBE_STDERR_BYTES: usize = 16 * 1024;
@@ -2306,8 +2307,20 @@ fn probe_opencode(
             home,
             path_env,
             &["models"],
-            DEFAULT_PROBE_TIMEOUT,
+            OPENCODE_MODELS_PROBE_TIMEOUT,
         ) {
+            cat.models.extend(parse_models_output(&out, true));
+        }
+        if cat.models.is_empty()
+            && let Some(out) = run_probe_cmd(
+                bin,
+                workdir,
+                home,
+                path_env,
+                &["models", "--standalone"],
+                OPENCODE_MODELS_PROBE_TIMEOUT,
+            )
+        {
             cat.models.extend(parse_models_output(&out, true));
         }
         if let Some(out) = run_probe_cmd(
@@ -2948,5 +2961,40 @@ Built-in plugins:
 
         let header_out = "Name  Status\nID    Version\nSection:\nPlugins\n";
         assert!(parse_plugin_list_output(header_out, true).is_empty());
+    }
+
+    #[test]
+    fn opencode_models_falls_back_to_standalone_when_first_call_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        let home = root.path().join("home");
+        let work = root.path().join("work");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        write_exec(
+            &bin.join("opencode"),
+            r#"#!/bin/sh
+if [ "$1" = "models" ] && [ "$2" = "--standalone" ]; then
+  echo "opencode/big-pickle"
+  echo "opencode/deepseek-v4.1-flash-free"
+  exit 0
+fi
+if [ "$1" = "models" ]; then
+  exit 1
+fi
+exit 0
+"#,
+        );
+        let cat = probe_catalog(
+            Some(&bin),
+            &home,
+            &work,
+            ProviderKind::Opencode,
+            None,
+            None,
+        );
+        let ids: Vec<&str> = cat.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["opencode/big-pickle", "opencode/deepseek-v4.1-flash-free"]);
     }
 }

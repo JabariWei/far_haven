@@ -12,6 +12,7 @@ import {
   RiRefreshLine,
   RiSettings3Line
 } from '@remixicon/react'
+import { PROVIDER_IDS, PROVIDER_LABELS, type ProviderId, type ProviderInfo } from '@/chat-protocol'
 import { ContextUsagePill } from '@/components/chat/ContextUsagePill'
 import type { SessionTelemetry } from '@/chat/usageTelemetry'
 import type { SettingsTab } from '@/store/workbenchUiStore'
@@ -21,6 +22,7 @@ interface WorkbenchHeaderProps {
   instanceName: string
   activeSessionTitle?: string
   providerLabel: string
+  providers?: readonly ProviderInfo[]
   hasTurns: boolean
   telemetry: SessionTelemetry
   statusLabel: string
@@ -33,7 +35,7 @@ interface WorkbenchHeaderProps {
   canReset?: boolean
   onGoBack: () => void
   onToggleSidebar: () => void
-  onCreateSession: () => void
+  onCreateSession: (provider?: ProviderId) => void
   onOpenContextDashboard: () => void
   onToggleWorkStatus: () => void
   onReconnect?: () => void
@@ -63,6 +65,7 @@ export function WorkbenchHeader({
   instanceName,
   activeSessionTitle,
   providerLabel,
+  providers = [],
   hasTurns,
   telemetry,
   statusLabel,
@@ -167,16 +170,54 @@ export function WorkbenchHeader({
                   <RiLayoutLeftLine className="h-[17px] w-[17px]" />
                 </button>
               </HeaderTip>
-              <HeaderTip label="新建会话">
-                <button
-                  type="button"
-                  onClick={onCreateSession}
-                  aria-label="新建会话"
-                  className="oc-quiet-icon inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md"
-                >
-                  <RiEditBoxLine className="h-[17px] w-[17px]" />
-                </button>
-              </HeaderTip>
+              <DropdownMenu.Root>
+                <HeaderTip label="新建对话（选择编程工具）">
+                  <DropdownMenu.Trigger asChild>
+                    <button
+                      type="button"
+                      aria-label="新建会话"
+                      className="oc-quiet-icon inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md"
+                    >
+                      <RiEditBoxLine className="h-[17px] w-[17px]" />
+                    </button>
+                  </DropdownMenu.Trigger>
+                </HeaderTip>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    align="start"
+                    sideOffset={6}
+                    className="oc-glass-popover z-50 min-w-52 border border-[var(--oc-edge)] p-1 text-xs text-[var(--surface-foreground)]"
+                  >
+                    <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--surface-muted-foreground)]">
+                      选择编程工具新建对话
+                    </div>
+                    {PROVIDER_IDS.map((id) => {
+                      const info = providers.find((item) => item.id === id)
+                      return (
+                        <DropdownMenu.Item
+                          key={id}
+                          onSelect={() => onCreateSession(id)}
+                          className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 outline-none data-[highlighted]:bg-[var(--interactive-hover)]"
+                        >
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{
+                              backgroundColor: info
+                                ? info.available
+                                  ? 'var(--status-success)'
+                                  : 'var(--status-error)'
+                                : 'var(--surface-muted-foreground)'
+                            }}
+                          />
+                          <span className="flex-1 truncate">
+                            {info?.label || PROVIDER_LABELS[id]}
+                          </span>
+                        </DropdownMenu.Item>
+                      )
+                    })}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
             </div>
           )}
 

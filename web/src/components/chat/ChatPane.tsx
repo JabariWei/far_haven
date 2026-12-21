@@ -9,6 +9,7 @@ import {
   RiRefreshLine,
   RiTerminalLine
 } from '@remixicon/react'
+import type { ProviderId } from '@/chat-protocol'
 import { useTranscriptEngine } from '@/chat/engine/useTranscriptEngine'
 import type { ChatStreamController } from '@/chat/useChatStream'
 import { useWorkspaceFilesIndex } from '@/chat/useWorkspaceFilesIndex'
@@ -36,6 +37,7 @@ export interface ChatPaneProps {
   onOpenFile?: (path: string) => void
   onOpenDockTab?: (tab: DockTab) => void
   onOpenWorkStatusSection?: (section: WorkStatusSectionId) => void
+  onSwitchOrCreateProvider?: (provider: ProviderId) => void
   onRunTerminalCommand?: (cmd: string) => void
   onJumpToTurn?: (turnId: string) => void
 }
@@ -47,6 +49,7 @@ export const ChatPane = forwardRef<ChatPaneHandle, ChatPaneProps>(function ChatP
     onOpenFile,
     onOpenDockTab,
     onOpenWorkStatusSection,
+    onSwitchOrCreateProvider,
     onRunTerminalCommand,
     onJumpToTurn
   },
@@ -187,7 +190,8 @@ export const ChatPane = forwardRef<ChatPaneHandle, ChatPaneProps>(function ChatP
         case 'codex':
         case 'antigravity':
         case 'opencode':
-          chat.setProvider(token)
+          if (onSwitchOrCreateProvider) onSwitchOrCreateProvider(token)
+          else chat.setProvider(token)
           return
         case 'clear':
           if (chat.canReset) setConfirmReset(true)
@@ -288,7 +292,8 @@ export const ChatPane = forwardRef<ChatPaneHandle, ChatPaneProps>(function ChatP
       handleSubmit,
       onOpenDockTab,
       onOpenWorkStatusSection,
-      onRunTerminalCommand
+      onRunTerminalCommand,
+      onSwitchOrCreateProvider
     ]
   )
 
@@ -306,7 +311,6 @@ export const ChatPane = forwardRef<ChatPaneHandle, ChatPaneProps>(function ChatP
       activeMode={chat.activeMode}
       activeAgent={chat.activeAgent}
       nativeExtensions={chat.nativeExtensions}
-      onSelectProvider={chat.selectProvider}
       onChangeModel={chat.setModel}
       onSelectEffort={chat.selectEffort}
       onSelectMode={chat.selectMode}

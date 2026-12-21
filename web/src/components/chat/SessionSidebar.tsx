@@ -317,17 +317,61 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
                 </button>
               </SidebarIconTip>
             )}
-            <SidebarIconTip label="新建会话">
-              <button
-                type="button"
-                disabled={chat.menuDisabled}
-                onClick={() => handleCreate(chat.activeProvider)}
-                aria-label="新建会话"
-                className="oc-quiet-icon inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <RiEditBoxLine className="h-[17px] w-[17px]" />
-              </button>
-            </SidebarIconTip>
+            <DropdownMenu.Root>
+              <SidebarIconTip label="新建对话（选择编程工具）">
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    disabled={chat.menuDisabled}
+                    aria-label="新建会话"
+                    className="oc-quiet-icon inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <RiEditBoxLine className="h-[17px] w-[17px]" />
+                  </button>
+                </DropdownMenu.Trigger>
+              </SidebarIconTip>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content
+                  align="start"
+                  sideOffset={6}
+                  className="oc-glass-popover z-50 min-w-52 border border-[var(--oc-edge)] p-1"
+                >
+                  <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--surface-muted-foreground)]">
+                    选择编程工具新建对话
+                  </div>
+                  {PROVIDER_IDS.map((id) => {
+                    const info = providerMap.get(id)
+                    const isDefault = id === chat.activeProvider
+                    return (
+                      <DropdownMenu.Item
+                        key={id}
+                        onSelect={() => handleCreate(id)}
+                        className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-[var(--surface-foreground)] outline-none data-[highlighted]:bg-[var(--interactive-hover)]"
+                      >
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{
+                            backgroundColor: info
+                              ? info.available
+                                ? 'var(--status-success)'
+                                : 'var(--status-error)'
+                              : 'var(--surface-muted-foreground)'
+                          }}
+                        />
+                        <span className="flex-1 truncate">
+                          {info?.label || PROVIDER_LABELS[id]}
+                        </span>
+                        {isDefault && (
+                          <span className="shrink-0 text-[10px] text-[var(--surface-muted-foreground)]">
+                            当前
+                          </span>
+                        )}
+                      </DropdownMenu.Item>
+                    )
+                  })}
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
           </div>
 
           <div className="flex items-center gap-0.5">
@@ -348,13 +392,14 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
                 <DropdownMenu.Content
                   align="end"
                   sideOffset={6}
-                  className="oc-glass-popover z-50 min-w-48 border border-[var(--oc-edge)] p-1"
+                  className="oc-glass-popover z-50 min-w-52 border border-[var(--oc-edge)] p-1"
                 >
                   <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--surface-muted-foreground)]">
-                    使用指定 CLI 新建
+                    选择编程工具新建对话
                   </div>
                   {PROVIDER_IDS.map((id) => {
                     const info = providerMap.get(id)
+                    const isDefault = id === chat.activeProvider
                     return (
                       <DropdownMenu.Item
                         key={id}
@@ -362,7 +407,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
                         className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-[var(--surface-foreground)] outline-none data-[highlighted]:bg-[var(--interactive-hover)]"
                       >
                         <span
-                          className="h-2 w-2 rounded-full"
+                          className="h-2 w-2 shrink-0 rounded-full"
                           style={{
                             backgroundColor: info
                               ? info.available
@@ -374,6 +419,11 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
                         <span className="flex-1 truncate">
                           {info?.label || PROVIDER_LABELS[id]}
                         </span>
+                        {isDefault && (
+                          <span className="shrink-0 text-[10px] text-[var(--surface-muted-foreground)]">
+                            当前
+                          </span>
+                        )}
                       </DropdownMenu.Item>
                     )
                   })}

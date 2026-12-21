@@ -74,10 +74,10 @@ interface PastedSnippet {
 }
 
 const SLASH_COMMANDS: readonly SlashCommandItem[] = [
-  { id: 'claude', command: '/claude', description: '切换 CLI 引擎为 Claude Code' },
-  { id: 'codex', command: '/codex', description: '切换 CLI 引擎为 Codex' },
-  { id: 'antigravity', command: '/antigravity', description: '切换 CLI 引擎为 Antigravity' },
-  { id: 'opencode', command: '/opencode', description: '切换 CLI 引擎为 OpenCode' },
+  { id: 'claude', command: '/claude', description: '用 Claude Code 新建对话' },
+  { id: 'codex', command: '/codex', description: '用 Codex 新建对话' },
+  { id: 'antigravity', command: '/antigravity', description: '用 Antigravity 新建对话' },
+  { id: 'opencode', command: '/opencode', description: '用 OpenCode 新建对话' },
   { id: 'clear', command: '/clear', description: '清空当前会话消息' },
   { id: 'new', command: '/new', description: '新建对话会话' },
   { id: 'files', command: '/files', description: '打开文件面板' },
@@ -170,7 +170,7 @@ export interface ChatComposerProps {
   activeMode?: ExecMode | ''
   activeAgent?: string
   nativeExtensions?: boolean
-  onSelectProvider: (id: ProviderId) => void
+  onSelectProvider?: (id: ProviderId) => void
   onChangeModel: (model: string) => void
   onSelectEffort?: (effort: string) => void
   onSelectMode?: (mode: ExecMode | '') => void
@@ -1393,12 +1393,13 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
 
             {/* Right borderless inline engine/model + effort + mode/agent + circular send */}
             <div className="flex min-w-0 items-center gap-0.5">
-              {/* Engine + Model picker */}
+              {/* Model picker (bound to current session engine) */}
               <DropdownMenu.Root open={engineMenuOpen} onOpenChange={setEngineMenuOpen}>
                 <DropdownMenu.Trigger asChild>
                   <button
                     type="button"
-                    aria-label="选择 CLI 引擎与模型"
+                    aria-label="选择模型"
+                    title={`${activeInfo?.label || PROVIDER_SHORT[activeProvider]} · 选择模型（切换编程工具请新建对话）`}
                     className="inline-flex h-7 min-w-0 max-w-[240px] cursor-pointer items-center gap-1 rounded-lg px-2 text-[12px] font-medium text-[var(--surface-foreground)] transition-colors hover:bg-[var(--interactive-hover)]"
                   >
                     <RiSparkling2Line
@@ -1428,43 +1429,21 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
                     sideOffset={8}
                     className="oc-glass-popover z-50 w-80 max-w-[calc(100vw-24px)] border border-[var(--oc-edge)] p-2"
                   >
-                    {/* Top compact 4-provider pill switcher + refresh */}
-                    <div className="flex items-center justify-between gap-1 pb-1.5">
-                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                        {PROVIDER_IDS.map((id) => {
-                          const info = providerMap.get(id)
-                          const selected = id === activeProvider
-                          const transport = info?.transport
-                          return (
-                            <button
-                              key={id}
-                              type="button"
-                              onClick={() => onSelectProvider(id)}
-                              title={
-                                info
-                                  ? `${info.label || PROVIDER_LABELS[id]}${info.version ? ` · ${info.version}` : ''}${transport ? ` (${transport})` : ''}`
-                                  : PROVIDER_LABELS[id]
-                              }
-                              className={cn(
-                                'inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors',
-                                selected
-                                  ? 'bg-[color-mix(in_srgb,var(--primary-base)_14%,transparent)] text-[var(--primary-base)]'
-                                  : 'text-[var(--surface-muted-foreground)] hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)]'
-                              )}
-                            >
-                              <span
-                                className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                style={{ backgroundColor: availabilityDotColor(info) }}
-                              />
-                              <span>{PROVIDER_SHORT[id]}</span>
-                              {transport && transport !== 'cli' && (
-                                <span className="rounded bg-[color-mix(in_srgb,var(--surface-foreground)_8%,transparent)] px-1 text-[9px] font-normal opacity-80">
-                                  {transport === 'app-server' ? 'rpc' : transport}
-                                </span>
-                              )}
-                            </button>
-                          )
-                        })}
+                    {/* Read-only session engine header + refresh */}
+                    <div className="flex items-center justify-between gap-2 px-1 pb-1.5">
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: availabilityDotColor(activeInfo) }}
+                        />
+                        <span className="truncate text-[12px] font-semibold text-[var(--surface-foreground)]">
+                          {activeInfo?.label || PROVIDER_LABELS[activeProvider]}
+                        </span>
+                        {activeInfo?.transport && activeInfo.transport !== 'cli' && (
+                          <span className="shrink-0 rounded bg-[color-mix(in_srgb,var(--surface-foreground)_8%,transparent)] px-1 py-px font-mono text-[9.5px] text-[var(--surface-muted-foreground)]">
+                            {activeInfo.transport === 'app-server' ? 'rpc' : activeInfo.transport}
+                          </span>
+                        )}
                       </div>
                       <button
                         type="button"
@@ -1474,8 +1453,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
                           onRefreshCatalog?.(activeProvider, true)
                         }}
                         className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--surface-muted-foreground)] hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)]"
-                        title="刷新引擎与模型目录"
-                        aria-label="刷新引擎与模型目录"
+                        title="刷新模型目录"
+                        aria-label="刷新模型目录"
                       >
                         {catalogLoading ? (
                           <RiLoader4Line className="h-3.5 w-3.5 animate-spin" />
@@ -1628,6 +1607,9 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
                       {modelError && (
                         <p className="m-0 mt-1 text-[10px] text-[var(--status-error)]">{modelError}</p>
                       )}
+                      <p className="m-0 mt-1.5 text-[10px] text-[var(--surface-muted-foreground)] opacity-80">
+                        每个对话绑定单个编程工具，切换工具请新建对话
+                      </p>
                     </div>
                   </DropdownMenu.Content>
                 </DropdownMenu.Portal>

@@ -37,8 +37,8 @@
     /* Glass surfaces */
     --oc-glass-blur: 22px;
     --oc-glass-opacity: 52%;
-    --oc-glass-popover-opacity: 90%;
-    --oc-glass-tooltip-opacity: 92%;
+    --oc-glass-popover-opacity: 100%;
+    --oc-glass-tooltip-opacity: 100%;
     --oc-glass-saturation: 1.24;
 
     /* Flat tile tone steps */
@@ -221,8 +221,8 @@
       0 4px 8px 0 rgb(0 0 0 / 0.25);
     --oc-glass-blur: 26px;
     --oc-glass-opacity: 50%;
-    --oc-glass-popover-opacity: 92%;
-    --oc-glass-tooltip-opacity: 94%;
+    --oc-glass-popover-opacity: 100%;
+    --oc-glass-tooltip-opacity: 100%;
     --oc-glass-saturation: 1.16;
 
     /* Login immersive scene tokens (night) */
@@ -474,9 +474,7 @@
 
   /* OpenChamber Glass & Elevation Surfaces */
   .oc-glass-popover {
-    background: color-mix(in srgb, var(--surface-elevated) var(--oc-glass-popover-opacity), transparent);
-    backdrop-filter: blur(var(--oc-glass-blur)) saturate(var(--oc-glass-saturation));
-    -webkit-backdrop-filter: blur(var(--oc-glass-blur)) saturate(var(--oc-glass-saturation));
+    background-color: var(--surface-elevated);
     box-shadow: var(--oc-elevation-floating);
     border-radius: calc(0.625rem * var(--oc-corners, 1));
     animation: oc-popup-in var(--oc-motion-popup-duration) var(--oc-motion-popup-easing);

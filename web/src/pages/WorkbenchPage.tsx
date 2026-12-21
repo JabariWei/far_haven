@@ -268,18 +268,33 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [handleToggleWorkStatus])
 
-  const handleCreateSession = useCallback(() => {
-    const used = new Set(chat.sessions.map((item) => item.title.trim()))
-    let title = `会话 ${chat.sessions.length + 1}`
-    for (let i = 2; i <= chat.sessions.length + 3; i += 1) {
-      const candidate = `会话 ${i}`
-      if (!used.has(candidate)) {
-        title = candidate
-        break
+  const handleCreateSession = useCallback(
+    (provider?: ProviderId) => {
+      const used = new Set(chat.sessions.map((item) => item.title.trim()))
+      let title = `会话 ${chat.sessions.length + 1}`
+      for (let i = 2; i <= chat.sessions.length + 3; i += 1) {
+        const candidate = `会话 ${i}`
+        if (!used.has(candidate)) {
+          title = candidate
+          break
+        }
       }
-    }
-    chat.createSession(title, chat.activeProvider)
-  }, [chat])
+      chat.createSession(title, provider ?? chat.activeProvider)
+    },
+    [chat]
+  )
+
+  const handleSwitchOrCreateProvider = useCallback(
+    (target: ProviderId) => {
+      if (target === chat.activeProvider) return
+      if (chat.turns.length === 0 && !chat.turnActive) {
+        chat.selectProvider(target)
+      } else {
+        handleCreateSession(target)
+      }
+    },
+    [chat, handleCreateSession]
+  )
 
   const handleOpenSettings = useCallback(
     (tab: SettingsTab = 'general') => {
@@ -442,7 +457,7 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
       activeModel: chat.activeModel,
       providers: chat.providers,
       telemetry,
-      onSelectProvider: chat.setProvider,
+      onSelectProvider: handleSwitchOrCreateProvider,
       onRefreshProviders: chat.refreshProviders,
       onOpenFile: openFiles,
       onOpenGit: openGit,
@@ -454,10 +469,10 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
       chat?.activeSessionTitle,
       chat.providers,
       chat.refreshProviders,
-      chat.setProvider,
       chat?.statusText,
       chat?.turnActive,
       handleJumpToTurn,
+      handleSwitchOrCreateProvider,
       instanceName,
       openFiles,
       openGit,
@@ -470,6 +485,7 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
       instanceName={instanceName}
       activeSessionTitle={chat?.activeSessionTitle}
       providerLabel={PROVIDER_LABELS[chat.activeProvider]}
+      providers={chat.providers}
       hasTurns={chat.turns.length > 0}
       telemetry={telemetry}
       statusLabel={globalStatusLabel}
@@ -554,6 +570,7 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
                       onOpenFile={openFiles}
                       onOpenDockTab={(tab) => openDockTab(tab, false)}
                       onOpenWorkStatusSection={handleOpenWorkStatusSection}
+                      onSwitchOrCreateProvider={handleSwitchOrCreateProvider}
                       onRunTerminalCommand={handleRunTerminalCommand}
                       onJumpToTurn={handleJumpToTurn}
                     />
@@ -571,7 +588,8 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
                     extensionPendingKey={chat.extensionPendingKey}
                     extensionNotice={chat.extensionNotice}
                     telemetry={telemetry}
-                    onSelectProvider={chat.selectProvider}
+                    hasTurns={chat.turns.length > 0}
+                    onSelectProvider={handleSwitchOrCreateProvider}
                     onRefreshProviders={chat.refreshProviders}
                     onRefreshCatalog={chat.refreshCatalog}
                     onExtensionAction={chat.runExtensionAction}
@@ -757,6 +775,7 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
                 onOpenFile={openFiles}
                 onOpenDockTab={(tab) => openDockTab(tab, false)}
                 onOpenWorkStatusSection={handleOpenWorkStatusSection}
+                onSwitchOrCreateProvider={handleSwitchOrCreateProvider}
                 onRunTerminalCommand={handleRunTerminalCommand}
                 onJumpToTurn={handleJumpToTurn}
               />
@@ -813,8 +832,8 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
       <CommandPalette
         providers={paletteProviders}
         activeProvider={chat?.activeProvider}
-        onSelectProvider={(id) => chat?.setProvider?.(id as ProviderId)}
-        onCreateSession={handleCreateSession}
+        onSelectProvider={(id) => handleSwitchOrCreateProvider(id as ProviderId)}
+        onCreateSession={() => handleCreateSession()}
         onOpenDockTab={(tab) => openDockTab(tab, false)}
         onToggleSidebar={handleToggleSidebar}
         onToggleDock={() => setDockOpen(!dockOpen)}
@@ -840,7 +859,7 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
         toolsEnabled={chat.toolsEnabled}
         autoReadEnabled={chat.autoReadEnabled}
         canChooseMode={chat.canChooseMode}
-        onSelectProvider={chat.selectProvider}
+        onSelectProvider={handleSwitchOrCreateProvider}
         onChangeModel={chat.setModel}
         onRefreshProviders={chat.refreshProviders}
         onRefreshCatalog={chat.refreshCatalog}

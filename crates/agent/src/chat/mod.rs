@@ -8,6 +8,7 @@ mod codex_app_server;
 mod opencode;
 mod opencode_serve;
 pub(crate) mod provider;
+mod title;
 mod tools;
 
 use crate::fs_safe;
@@ -326,6 +327,7 @@ enum Event {
     ServeLine(u64, String),
     ServeClosed(u64),
     ServeError(u64, String),
+    TitleGenerated { session_id: String, title: String },
 }
 
 enum TurnParser {
@@ -666,6 +668,9 @@ struct Agent {
     catalog_cache: HashMap<ProviderKind, (Instant, catalog::ProviderCatalog)>,
     claude_live_meta: Option<catalog::LiveInitMetadata>,
     opencode_serve: Option<opencode_serve::OpencodeServeManager>,
+    event_tx: Option<mpsc::Sender<Event>>,
+    title_jobs: HashSet<String>,
+    backfill_started: bool,
     turn_seq: u64,
     turn: Option<Turn>,
 }
@@ -689,6 +694,9 @@ impl Agent {
             catalog_cache: HashMap::new(),
             claude_live_meta: None,
             opencode_serve: None,
+            event_tx: None,
+            title_jobs: HashSet::new(),
+            backfill_started: false,
             turn_seq: 0,
             turn: None,
         })
@@ -2160,6 +2168,11 @@ impl Agent {
         });
         st.history = trim_history(st.history);
         let save_ok = self.write_state(&self.session, &st).is_ok();
+        let title_cli_sid = if save_ok && st.history.len() >= 2 {
+            st.cli_session_id(provider)
+        } else {
+            None
+        };
         if save_ok {
             self.rev = st.rev;
             self.provider = provider;
@@ -2170,6 +2183,26 @@ impl Agent {
             kill_child_group(p, Some(Duration::from_secs(1)));
         }
         drop(lock_fd);
+        let sid_for_title = self.session.clone();
+        let should_schedule_title = save_ok && st.history.len() >= 2;
+        let title_user_text = if should_schedule_title {
+            st.history
+                .iter()
+                .find(|h| h.role == "user")
+                .map(|h| h.text.clone())
+                .unwrap_or_else(|| user_text.to_string())
+        } else {
+            String::new()
+        };
+        let title_assistant_text = if should_schedule_title {
+            st.history
+                .iter()
+                .find(|h| h.role == "assistant")
+                .map(|h| h.text.clone())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         if save_ok {
             if let Some(ref u) = output.usage
                 && let Some(u_val) = sanitize_usage(u)
@@ -2177,6 +2210,16 @@ impl Agent {
                 self.out.send(&json!({"type": "done", "usage": u_val}));
             } else {
                 self.out.send(&json!({"type": "done"}));
+            }
+            if should_schedule_title {
+                self.maybe_schedule_auto_title(
+                    sid_for_title,
+                    provider,
+                    title_cli_sid,
+                    title_user_text,
+                    title_assistant_text,
+                    true,
+                );
             }
         } else {
             self.out.send(&json!({"type": "error", "message": ERR_STATE}));
@@ -2673,6 +2716,113 @@ impl Agent {
         }
     }
 
+    fn maybe_schedule_auto_title(
+        &mut self,
+        session_id: String,
+        provider: ProviderKind,
+        cli_sid: Option<String>,
+        user_text: String,
+        assistant_text: String,
+        wait_for_native_async: bool,
+    ) {
+        if self.title_jobs.contains(&session_id) {
+            return;
+        }
+        let Some(tx) = self.event_tx.clone() else {
+            return;
+        };
+        let entry = self.read_index_entry(&session_id);
+        let Some(entry) = entry else {
+            return;
+        };
+        if !title::is_default_title(&entry.title) {
+            return;
+        }
+        let allow_ai_call = self.cfg.root.is_none();
+        if !allow_ai_call && cli_sid.is_none() {
+            return;
+        }
+        self.title_jobs.insert(session_id.clone());
+        let cfg_root = self.cfg.root.clone();
+        let home = self.cfg.home.clone();
+        let workdir = self.cfg.workdir.clone();
+        let req = title::TitleRequest {
+            provider,
+            cli_sid,
+            user_text,
+            assistant_text,
+            allow_ai_call,
+            wait_for_native_async,
+        };
+        std::thread::spawn(move || {
+            if let Some(new_title) =
+                title::resolve_session_title(cfg_root.as_deref(), &home, &workdir, &req)
+            {
+                let _ = tx.send(Event::TitleGenerated {
+                    session_id,
+                    title: new_title,
+                });
+            }
+        });
+    }
+
+    fn apply_generated_title(&mut self, session_id: String, new_title: String) {
+        self.title_jobs.remove(&session_id);
+        let Some(clean) = clean_title(&new_title) else {
+            return;
+        };
+        let _ = fs_safe::flock_exclusive_blocking(self.dir_fd.as_raw_fd());
+        let mut idx = self.read_index_locked();
+        let mut changed = false;
+        if let Some(entry) = idx.sessions.iter_mut().find(|s| s.id == session_id)
+            && title::is_default_title(&entry.title)
+            && entry.title != clean
+        {
+            entry.title = clean;
+            changed = self.write_index_locked(&idx).is_ok();
+        }
+        fs_safe::flock_unlock(self.dir_fd.as_raw_fd());
+        if changed {
+            self.emit_sessions(&idx);
+        }
+    }
+
+    fn maybe_backfill_existing_titles(&mut self, idx: &SessionIndex) {
+        if self.backfill_started {
+            return;
+        }
+        self.backfill_started = true;
+        let candidates: Vec<(String, ProviderKind, Option<String>, String, String)> = idx
+            .sessions
+            .iter()
+            .filter(|e| title::is_default_title(&e.title))
+            .filter_map(|e| {
+                let st = self.read_state(&e.id);
+                if st.history.len() < 2 {
+                    return None;
+                }
+                let (provider, _) = Self::resolve_session_provider_model(&st, Some(e));
+                let cli_sid = st.cli_session_id(provider);
+                let user_text = st
+                    .history
+                    .iter()
+                    .find(|h| h.role == "user")
+                    .map(|h| h.text.clone())
+                    .unwrap_or_default();
+                let assistant_text = st
+                    .history
+                    .iter()
+                    .find(|h| h.role == "assistant")
+                    .map(|h| h.text.clone())
+                    .unwrap_or_default();
+                Some((e.id.clone(), provider, cli_sid, user_text, assistant_text))
+            })
+            .collect();
+        for (sid, provider, cli_sid, user_text, assistant_text) in candidates {
+            self.maybe_schedule_auto_title(sid, provider, cli_sid, user_text, assistant_text, false);
+        }
+    }
+
     fn cmd_sessions(&mut self) {
         let _ = fs_safe::flock_exclusive_blocking(self.dir_fd.as_raw_fd());
         let idx = self.read_index_locked();
@@ -2683,6 +2833,7 @@ impl Agent {
         } else {
             self.emit_sessions(&idx);
         }
+        self.maybe_backfill_existing_titles(&idx);
     }
 
     fn handle_stdin_line(&mut self, line: &str, tx: &mpsc::Sender<Event>) {
@@ -2769,6 +2920,7 @@ impl Agent {
         self.emit_ready(busy);
 
         let (tx, rx) = mpsc::channel::<Event>();
+        self.event_tx = Some(tx.clone());
         let tx_in = tx.clone();
         std::thread::spawn(move || {
             let stdin = io::stdin();
@@ -2833,6 +2985,9 @@ impl Agent {
                     if self.turn.as_ref().is_some_and(|t| t.id == tid && !t.finished) {
                         self.finish_serve_turn(tid, Some(msg));
                     }
+                }
+                Ok(Event::TitleGenerated { session_id, title }) => {
+                    self.apply_generated_title(session_id, title);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,

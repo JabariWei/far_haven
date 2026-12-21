@@ -112,6 +112,16 @@ impl HttpResponse {
         (200..300).contains(&self.status)
     }
 
+    fn is_json_body(&self) -> bool {
+        if self
+            .header("content-type")
+            .is_some_and(|v| v.to_ascii_lowercase().contains("text/html"))
+        {
+            return false;
+        }
+        serde_json::from_slice::<Value>(&self.body).is_ok()
+    }
+
     fn is_chunked(&self) -> bool {
         self.header("transfer-encoding")
             .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
@@ -671,15 +681,39 @@ fn kill_child_group(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn probe_health(target: &LoopbackTarget, timeout: Duration) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HealthState {
+    Ready,
+    Incompatible,
+    Pending,
+}
+
+fn check_health(target: &LoopbackTarget, timeout: Duration) -> HealthState {
+    let mut saw_html_ok = false;
     for path in ["/global/health", "/provider"] {
         if let Ok(resp) = http_request(target, "GET", path, None, timeout)
             && resp.is_success()
         {
-            return true;
+            if resp.is_json_body() {
+                return HealthState::Ready;
+            }
+            if resp
+                .header("content-type")
+                .is_some_and(|v| v.to_ascii_lowercase().contains("text/html"))
+            {
+                saw_html_ok = true;
+            }
         }
     }
-    false
+    if saw_html_ok {
+        HealthState::Incompatible
+    } else {
+        HealthState::Pending
+    }
+}
+
+fn probe_health(target: &LoopbackTarget, timeout: Duration) -> bool {
+    check_health(target, timeout) == HealthState::Ready
 }
 
 pub(crate) struct OpencodeServeManager {
@@ -769,11 +803,18 @@ impl OpencodeServeManager {
                     return Err(format!("opencode serve wait failed: {e}"));
                 }
             }
-            if probe_health(&target, Duration::from_millis(250)) {
-                self.child = Some(child);
-                self.base_url = Some(url.clone());
-                self.target = Some(target);
-                return Ok(url);
+            match check_health(&target, Duration::from_millis(250)) {
+                HealthState::Ready => {
+                    self.child = Some(child);
+                    self.base_url = Some(url.clone());
+                    self.target = Some(target);
+                    return Ok(url);
+                }
+                HealthState::Incompatible => {
+                    kill_child_group(&mut child);
+                    return Err("opencode serve returned HTML SPA instead of JSON API".to_string());
+                }
+                HealthState::Pending => {}
             }
             std::thread::sleep(START_POLL_INTERVAL);
         }
@@ -1768,5 +1809,45 @@ mod tests {
             Some(("anthropic".to_string(), "claude-sonnet-4".to_string()))
         );
         assert_eq!(v2.as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn check_health_rejects_html_spa_and_accepts_json() {
+        let html_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let html_addr = html_listener.local_addr().unwrap();
+        let html_srv = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = html_listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let resp = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 15\r\nConnection: close\r\n\r\n<!doctype html>";
+                    let _ = stream.write_all(resp);
+                }
+            }
+        });
+        let html_target = parse_loopback_base_url(&format!("http://127.0.0.1:{}", html_addr.port())).unwrap();
+        assert_eq!(
+            check_health(&html_target, Duration::from_millis(500)),
+            HealthState::Incompatible
+        );
+        assert!(!probe_health(&html_target, Duration::from_millis(500)));
+        let _ = html_srv.join();
+
+        let json_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let json_addr = json_listener.local_addr().unwrap();
+        let json_srv = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = json_listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let resp = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{\"healthy\":true}";
+                let _ = stream.write_all(resp);
+            }
+        });
+        let json_target = parse_loopback_base_url(&format!("http://127.0.0.1:{}", json_addr.port())).unwrap();
+        assert_eq!(
+            check_health(&json_target, Duration::from_millis(500)),
+            HealthState::Ready
+        );
+        let _ = json_srv.join();
     }
 }
