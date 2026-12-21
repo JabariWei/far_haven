@@ -6,6 +6,7 @@ import {
   RiCheckLine,
   RiCloseLine,
   RiCpuLine,
+  RiComputerLine,
   RiExternalLinkLine,
   RiLayoutBottomLine,
   RiLayoutRightLine,
@@ -151,6 +152,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const family = useThemeStore((s) => s.family)
   const mode = useThemeStore((s) => s.mode)
+  const modePreference = useThemeStore((s) => s.modePreference)
   const setFamily = useThemeStore((s) => s.setFamily)
   const setMode = useThemeStore((s) => s.setMode)
 
@@ -412,10 +414,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="inline-flex rounded-lg bg-[var(--surface-muted)] p-0.5">
                       <button
                         type="button"
+                        onClick={() => setMode('system')}
+                        className={cn(
+                          'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-4 text-xs transition-colors',
+                          modePreference === 'system'
+                            ? 'bg-[var(--surface-background)] font-medium text-[var(--surface-foreground)] shadow-[var(--oc-elevation-button)]'
+                            : 'text-[var(--surface-muted-foreground)] hover:text-[var(--surface-foreground)]'
+                        )}
+                      >
+                        <RiComputerLine className="h-3.5 w-3.5" />
+                        跟随系统
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setMode('light')}
                         className={cn(
                           'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-4 text-xs transition-colors',
-                          mode === 'light'
+                          modePreference === 'light'
                             ? 'bg-[var(--surface-background)] font-medium text-[var(--surface-foreground)] shadow-[var(--oc-elevation-button)]'
                             : 'text-[var(--surface-muted-foreground)] hover:text-[var(--surface-foreground)]'
                         )}
@@ -428,7 +443,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() => setMode('dark')}
                         className={cn(
                           'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-4 text-xs transition-colors',
-                          mode === 'dark'
+                          modePreference === 'dark'
                             ? 'bg-[var(--surface-background)] font-medium text-[var(--surface-foreground)] shadow-[var(--oc-elevation-button)]'
                             : 'text-[var(--surface-muted-foreground)] hover:text-[var(--surface-foreground)]'
                         )}
@@ -437,6 +452,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         深色
                       </button>
                     </div>
+                    {modePreference === 'system' && (
+                      <p className="m-0 mt-2 text-[11.5px] text-[var(--surface-muted-foreground)]">
+                        当前跟随系统外观：{mode === 'dark' ? '深色' : '浅色'}
+                      </p>
+                    )}
                   </div>
 
                   <div className="mt-6">

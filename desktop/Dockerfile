@@ -151,6 +151,28 @@ RUN set -eu; \
       su -s /bin/sh abc -c "PATH=/usr/local/bin:/usr/bin:/bin command -v $bin >/dev/null && test -x \"\$(PATH=/usr/local/bin:/usr/bin:/bin command -v $bin)\""; \
     done
 
+# 预装 FiraCode Nerd Font Mono（v3.5.1）并设为终端默认字体。
+RUN set -eu; \
+    curl -fsSL --retry 5 --connect-timeout 20 --max-time 300 \
+      https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/FiraCode.tar.xz -o /tmp/FiraCode.tar.xz; \
+    echo '68e3bd6164864b8b514605bc34e3a87ac401c8c48682fcce6478c70263340207  /tmp/FiraCode.tar.xz' | sha256sum -c -; \
+    install -d -m 755 /usr/local/share/fonts/FiraCodeNerdFont; \
+    bsdtar -xf /tmp/FiraCode.tar.xz -C /usr/local/share/fonts/FiraCodeNerdFont '*.ttf'; \
+    chmod 644 /usr/local/share/fonts/FiraCodeNerdFont/*.ttf; \
+    rm -f /tmp/FiraCode.tar.xz; \
+    fc-cache -fv; \
+    fc-list : family | grep -Fqx 'FiraCode Nerd Font Mono'
+
+# 预装 Antigravity 桌面版与 Codex 桌面版（拆分独立层并挂载下载缓存，互不失效）。
+COPY --from=desktop-files /src/root/usr/local/bin/box-antigravity-desktop /usr/local/bin/
+RUN --mount=type=cache,target=/var/cache/farhaven-downloads,sharing=locked \
+    FARHAVEN_DL_CACHE=/var/cache/farhaven-downloads box-antigravity-desktop
+
+COPY --from=desktop-files /src/root/usr/local/bin/box-codex-desktop /usr/local/bin/
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
+    --mount=type=cache,target=/var/cache/farhaven-downloads,sharing=locked \
+    FARHAVEN_DL_CACHE=/var/cache/farhaven-downloads box-codex-desktop
+
 COPY --from=agent-builder /src/target/release/goldcage-agent /usr/local/bin/goldcage-agent
 COPY --from=display-bridge /src/mutter-devkit /usr/libexec/farhaven/
 COPY --from=display-bridge /src/display-source.tar.gz /usr/local/share/farhaven/
@@ -163,7 +185,9 @@ RUN chmod 755 /usr/local/bin/goldcage-agent && \
     perl -MFile::Temp -MFcntl -e 1 && \
     /usr/local/bin/hostrun --help >/dev/null && \
     /usr/local/bin/box-hostrun-setup --help >/dev/null && \
-    /usr/local/bin/box-browser-policy >/dev/null
+    /usr/local/bin/box-browser-policy >/dev/null && \
+    fc-list : family | grep -Fqx 'FiraCode Nerd Font Mono' && \
+    test -x /usr/local/bin/antigravity-desktop
 
 # Docker 用镜像目录的属主初始化新的空命名卷；不修改用户映射进来的宿主机目录。
 RUN install -d -o 1000 -g 1000 /workspace/code /workspace/Desktop /workspace/Downloads /skills

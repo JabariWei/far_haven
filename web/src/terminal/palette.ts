@@ -63,7 +63,7 @@ const darkTheme: ITheme = {
 }
 
 export const TERMINAL_FONT_FAMILY =
-  'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "PingFang SC", "Microsoft YaHei", monospace'
+  '"FiraCode Nerd Font Mono", "FiraCode Nerd Font", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "PingFang SC", "Microsoft YaHei", monospace'
 
 export function terminalTheme(dark: boolean): ITheme {
   return dark ? darkTheme : lightTheme

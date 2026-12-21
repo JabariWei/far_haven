@@ -20,8 +20,11 @@ CLAUDE_FLAGS="${EXTRA_FLAGS} --password-store=gnome-libsecret"
 # Chrome/Chromium 额外加 --password-store=basic 避免刚开机时弹出 GNOME Keyring 解锁授权窗
 CHROME_FLAGS="${EXTRA_FLAGS} --password-store=basic --no-first-run --no-default-browser-check"
 # 无 GPU 时保留 SwiftShader 的 WebGL，普通网页交给软件合成器，避免模拟 GPU 合成整页。
+ELECTRON_FLAGS="${CLAUDE_FLAGS}"
 if [ ! -e /dev/dri/renderD128 ]; then
-  CHROME_FLAGS+=" --use-gl=angle --use-angle=swiftshader --disable-gpu-compositing"
+  SWIFTSHADER_FLAGS=" --use-gl=angle --use-angle=swiftshader --disable-gpu-compositing"
+  CHROME_FLAGS+="${SWIFTSHADER_FLAGS}"
+  ELECTRON_FLAGS+="${SWIFTSHADER_FLAGS}"
 fi
 if [ "$mode" = install ]; then mkdir -p "$APPS" "$H/Desktop"; fi
 work="$(mktemp -d)"
@@ -97,7 +100,10 @@ render() {
 BROWSER_BIN=/usr/bin/chromium
 if command -v google-chrome-stable >/dev/null; then BROWSER_BIN=/usr/bin/google-chrome-stable; fi
 for base in claude.desktop Claude.desktop claude-desktop.desktop com.anthropic.Claude.desktop \
-            com.anthropic.claudefordesktop.desktop google-chrome.desktop com.google.Chrome.desktop chromium.desktop; do
+            com.anthropic.claudefordesktop.desktop \
+            chatgpt.desktop ChatGPT.desktop com.openai.ChatGPT.desktop codex.desktop Codex.desktop \
+            antigravity.desktop Antigravity.desktop \
+            google-chrome.desktop com.google.Chrome.desktop chromium.desktop; do
   f="$SYSTEM/$base"
   if [ ! -f "$f" ] || { [ "$base" = chromium.desktop ] && [ "$BROWSER_BIN" != /usr/bin/chromium ]; }; then
     if [ "$mode" = install ]; then
@@ -108,7 +114,7 @@ for base in claude.desktop Claude.desktop claude-desktop.desktop com.anthropic.C
     continue
   fi
   case "$base" in
-    *[Cc]laude*) render "$f" "$CLAUDE_FLAGS" ;;
+    *[Cc]laude*|*[Cc]hat[Gg][Pp][Tt]*|*[Cc]odex*|*[Aa]ntigravity*) render "$f" "$ELECTRON_FLAGS" ;;
     *) render "$f" "$CHROME_FLAGS" ;;
   esac
   if [ "$base" = com.google.Chrome.desktop ] && [ -f "$SYSTEM/google-chrome.desktop" ]; then

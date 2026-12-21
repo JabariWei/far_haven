@@ -246,10 +246,30 @@ impl Drop for CreationLock {
     }
 }
 
-fn free_port(existing: &[Instance]) -> Result<u16> {
+async fn free_port(existing: &[Instance]) -> Result<u16> {
+    let in_container = compose::in_container();
+    let published = if in_container {
+        compose::published_host_ports().await
+    } else {
+        Default::default()
+    };
+    let host = compose::probe_host();
     for port in 3100..=u16::MAX {
         if existing.iter().any(|i| i.port == port) {
             continue;
+        }
+        if in_container {
+            if published.contains(&port) {
+                continue;
+            }
+            let probe = tokio::net::TcpStream::connect((host.as_str(), port));
+            if matches!(
+                tokio::time::timeout(std::time::Duration::from_millis(150), probe).await,
+                Ok(Ok(_))
+            ) {
+                continue;
+            }
+            return Ok(port);
         }
         match TcpListener::bind(("127.0.0.1", port)) {
             Ok(_) => return Ok(port),
@@ -289,7 +309,7 @@ impl NewInstance {
         }
         let project = format!("goldcage-{name}");
         compose::ensure_unused(&project, &volume).await?;
-        let port = free_port(&existing)?;
+        let port = free_port(&existing).await?;
         let stage = tempfile::tempdir_in(root).map_err(|_| "创建临时目录失败")?;
         #[cfg(unix)]
         {

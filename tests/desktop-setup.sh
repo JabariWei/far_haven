@@ -72,6 +72,11 @@ if command -v glib-compile-schemas >/dev/null 2>&1; then
   </schema>
   <schema id="org.gnome.desktop.interface" path="/org/gnome/desktop/interface/">
     <key name="enable-animations" type="b"><default>true</default></key>
+    <key name="monospace-font-name" type="s"><default>'Adwaita Mono 11'</default></key>
+  </schema>
+  <schema id="org.gnome.Console" path="/org/gnome/Console/">
+    <key name="use-system-font" type="b"><default>true</default></key>
+    <key name="custom-font" type="s"><default>''</default></key>
   </schema>
 </schemalist>
 XML
@@ -89,7 +94,7 @@ mkdir -p "$TMPDIR" "$T/mock" "$bin" "$system" "$desk" "$apps" "$T/usr/local/lib"
 cp desktop/root/usr/local/share/browser/managed_policies.json "$policy"
 cp -R desktop/root/usr/local/share/shell "$T/usr/local/share/"
 echo 1.0 > "$T/usr/lib/claude-desktop/.version"
-for f in desktop/root/usr/local/bin/box-{browser-policy,check,cli,launchers,update} desktop/root/custom-cont-init.d/30-user-setup; do
+for f in desktop/root/usr/local/bin/box-{browser-policy,check,cli,launchers,update,codex-desktop,antigravity-desktop} desktop/root/custom-cont-init.d/30-user-setup; do
   bash -n "$f"
   sed -E "s@/(config|etc|proc|sys|run/s6|usr/local|usr/share/applications|usr/lib/claude-desktop)@$T/\\1@g" "$f" > "$bin/${f##*/}"
   if grep -E '(^|[=\"[:space:]])/(config|etc|proc|sys|run/s6|usr/local|usr/share/applications)' "$bin/${f##*/}"; then exit 1; fi
@@ -109,7 +114,7 @@ case "${0##*/}" in
     esac ;;
   umount|su|xfdesktop) echo "$0" >> "$T/unexpected"; exit 1 ;;
   dnf) [[ "$*" == *'upgrade google-chrome-stable' ]] && [ -z "${FAIL_DNF:-}" ] ;;
-  box-claude-desktop) [ -z "${FAIL_DESKTOP:-}" ] ;;
+  box-claude-desktop|box-codex-desktop|box-antigravity-desktop) [ -z "${FAIL_DESKTOP:-}" ] ;;
   curl)
     case "${!#}" in
       https://claude.ai/install.sh)
@@ -141,7 +146,9 @@ chmod +x "$T/mock/command"
 for c in id sudo s6-setuidgid chown umount su xfdesktop dnf curl hostname ps pgrep dmidecode gio google-chrome-stable; do
   ln -s command "$T/mock/$c"
 done
-ln -s "$T/mock/command" "$bin/box-claude-desktop"
+ln -sf "$T/mock/command" "$bin/box-claude-desktop"
+ln -sf "$T/mock/command" "$bin/box-codex-desktop"
+ln -sf "$T/mock/command" "$bin/box-antigravity-desktop"
 if ! command -v sha256sum >/dev/null; then
   printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' > "$T/mock/sha256sum"
   chmod +x "$T/mock/sha256sum"

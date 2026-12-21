@@ -1,5 +1,6 @@
 export type ThemeFamilyId = 'farhaven' | 'vitesse' | 'tokyonight' | 'linear'
 export type ThemeMode = 'light' | 'dark'
+export type ThemeModePreference = 'system' | 'light' | 'dark'
 export type ThemeVariantId =
   | 'farhaven-light'
   | 'farhaven-dark'

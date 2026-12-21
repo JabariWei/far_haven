@@ -1,0 +1,232 @@
+#!/bin/bash
+# 从 Google 官方源安装 / 升级 Antigravity 桌面版（Antigravity App Linux tarball）。
+set -euo pipefail
+
+case "$(uname -m)" in
+  aarch64) ag_arch=linux-arm ;;
+  x86_64) ag_arch=linux-x64 ;;
+  *) echo "Antigravity Desktop 不支持此架构: $(uname -m)" >&2; exit 1 ;;
+esac
+
+fallback_url="https://storage.googleapis.com/antigravity-public/antigravity-hub/2.42.0-6194469217894400/${ag_arch}/Antigravity.tar.gz"
+url=""
+if page="$(curl -fsSL --retry 3 --connect-timeout 15 --max-time 30 https://antigravity.google/download/linux 2>/dev/null)"; then
+  url="$(printf '%s' "$page" | grep -oE "https://storage\.googleapis\.com/antigravity-public/antigravity-hub/[^\"'<> ]+/${ag_arch}/Antigravity\.tar\.gz" | head -n 1 || true)"
+fi
+if [[ -z "$url" ]]; then
+  url="$fallback_url"
+fi
+
+version="$(printf '%s' "$url" | sed -nE 's#.*/antigravity-hub/([^/]+)/.*#\1#p')"
+[[ -n "$version" ]] || version="latest"
+
+app=/opt/antigravity-desktop
+if [[ -s "$app/.version" && -x /usr/local/bin/antigravity-desktop ]]; then
+  current="$(<"$app/.version")"
+  if [[ "$current" == "$version" ]]; then
+    echo "[antigravity-desktop] 已是最新: $version"
+    exit 0
+  fi
+fi
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+target="$work/Antigravity.tar.gz"
+if [[ -n "${FARHAVEN_DL_CACHE:-}" ]]; then
+  mkdir -p "$FARHAVEN_DL_CACHE"
+  target="${FARHAVEN_DL_CACHE}/Antigravity-${version}-${ag_arch}.tar.gz"
+fi
+
+echo "[antigravity-desktop] 正在下载 ${url}"
+python3 - "$url" "$target" <<'PY'
+import concurrent.futures, os, subprocess, sys, time
+
+url, dest = sys.argv[1], sys.argv[2]
+chunk_size = 8 * 1024 * 1024  # 8 MB per chunk
+workers = 12
+
+def get_total_size(u):
+    r = subprocess.run(
+        ["curl", "-fsSI", "-L", "--retry", "5", "--connect-timeout", "20", "--max-time", "60", u],
+        capture_output=True, text=True
+    )
+    if r.returncode != 0:
+        return 0, False
+    blocks = [b for b in r.stdout.replace("\r\n", "\n").split("\n\n") if b.strip().startswith("HTTP/")]
+    last = blocks[-1] if blocks else ""
+    total, ranges = 0, False
+    for line in last.splitlines():
+        k, _, v = line.partition(":")
+        kl = k.strip().lower()
+        if kl == "content-length":
+            try:
+                total = int(v.strip())
+            except ValueError:
+                pass
+        elif kl == "accept-ranges" and "bytes" in v.lower():
+            ranges = True
+    return total, ranges
+
+total, accepts_ranges = get_total_size(url)
+if total > 0 and os.path.isfile(dest) and os.path.getsize(dest) == total:
+    print(f"[fetch] 命中缓存: {dest} ({total / 1048576:.1f} MB)", flush=True)
+    sys.exit(0)
+
+if total <= 0 or not accepts_ranges:
+    tmp = dest + ".part"
+    subprocess.run(
+        ["curl", "-fSL", "-C", "-", "--retry", "5", "--connect-timeout", "20", "--max-time", "3600", "-o", tmp, url],
+        check=True
+    )
+    os.replace(tmp, dest)
+    sys.exit(0)
+
+part_dir = dest + ".chunks"
+os.makedirs(part_dir, exist_ok=True)
+ranges = []
+for start in range(0, total, chunk_size):
+    end = min(start + chunk_size - 1, total - 1)
+    ranges.append((len(ranges), start, end))
+
+print(f"[fetch] 并行下载 {total / 1048576:.1f} MB ({len(ranges)} 分片, {workers} 并发)", flush=True)
+t0 = time.time()
+done_bytes = 0
+last_pct = -10
+
+def fetch_chunk(item):
+    idx, start, end = item
+    expected = end - start + 1
+    p = os.path.join(part_dir, f"{idx:05d}.part")
+    if os.path.isfile(p) and os.path.getsize(p) == expected:
+        return expected
+    for attempt in range(1, 6):
+        r = subprocess.run(
+            ["curl", "-fsSL", "--retry", "3", "--connect-timeout", "20", "--max-time", "600",
+             "-r", f"{start}-{end}", "-o", p, url],
+            capture_output=True
+        )
+        if r.returncode == 0 and os.path.isfile(p) and os.path.getsize(p) == expected:
+            return expected
+        if os.path.exists(p):
+            os.remove(p)
+        time.sleep(min(2 * attempt, 8))
+    raise RuntimeError(f"chunk {idx} ({start}-{end}) failed after 5 attempts")
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+    for got in ex.map(fetch_chunk, ranges):
+        done_bytes += got
+        pct = int(done_bytes * 100 / total)
+        if pct >= last_pct + 10 or done_bytes == total:
+            last_pct = pct
+            elapsed = max(time.time() - t0, 0.1)
+            print(f"[fetch] 进度 {pct}% ({done_bytes / 1048576:.1f}/{total / 1048576:.1f} MB, {done_bytes / 1048576 / elapsed:.2f} MB/s)", flush=True)
+
+tmp_final = dest + ".assembling"
+with open(tmp_final, "wb") as out:
+    for idx, _, _ in ranges:
+        p = os.path.join(part_dir, f"{idx:05d}.part")
+        with open(p, "rb") as src:
+            while True:
+                buf = src.read(1048576)
+                if not buf:
+                    break
+                out.write(buf)
+if os.path.getsize(tmp_final) != total:
+    raise RuntimeError(f"size mismatch: {os.path.getsize(tmp_final)} != {total}")
+os.replace(tmp_final, dest)
+for idx, _, _ in ranges:
+    p = os.path.join(part_dir, f"{idx:05d}.part")
+    if os.path.exists(p):
+        os.remove(p)
+try:
+    os.rmdir(part_dir)
+except OSError:
+    pass
+print(f"[fetch] 完成: {dest} ({total / 1048576:.1f} MB)", flush=True)
+PY
+
+mkdir -p "$work/raw"
+tar -xzf "$target" -C "$work/raw"
+
+# 若压缩包只有单一顶层目录，则展开其内容到应用根目录
+entries=("$work/raw"/*)
+if [[ ${#entries[@]} -eq 1 && -d "${entries[0]}" ]]; then
+  src="${entries[0]}"
+else
+  src="$work/raw"
+fi
+
+# 查找主可执行文件
+main_bin=""
+for cand in antigravity Antigravity antigravity-hub; do
+  if [[ -f "$src/$cand" && -x "$src/$cand" ]]; then
+    main_bin="$cand"
+    break
+  fi
+done
+if [[ -z "$main_bin" ]]; then
+  for f in "$src"/*; do
+    [[ -f "$f" && -x "$f" ]] || continue
+    base="${f##*/}"
+    case "$base" in
+      chrome-sandbox|chrome_crashpad_handler|*.so|*.so.*|*.sh) continue ;;
+    esac
+    if head -c 4 "$f" 2>/dev/null | grep -q $'\x7fELF'; then
+      main_bin="$base"
+      break
+    fi
+  done
+fi
+if [[ -z "$main_bin" ]]; then
+  echo "[antigravity-desktop] 未找到主可执行文件" >&2
+  ls -la "$src" >&2
+  exit 1
+fi
+
+printf '%s\n' "$version" > "$src/.version"
+mkdir -p /opt
+if [[ -d "$app" ]]; then
+  mv "$app" "$work/previous"
+fi
+if ! mv "$src" "$app"; then
+  if [[ -d "$work/previous" ]]; then mv "$work/previous" "$app"; fi
+  exit 1
+fi
+chmod -R a+rX "$app"
+if [[ -f "$app/chrome-sandbox" ]]; then
+  chown root:root "$app/chrome-sandbox"
+  chmod 4755 "$app/chrome-sandbox"
+fi
+ln -sfn "$app/$main_bin" /usr/local/bin/antigravity-desktop
+
+# 安装图标
+icon_name="applications-development"
+icon_file="$(find "$app" -maxdepth 4 -type f \( -iname '*antigravity*.png' -o -iname '*antigravity*.svg' -o -iname 'icon.png' -o -iname 'icon.svg' \) 2>/dev/null | head -n 1 || true)"
+if [[ -n "$icon_file" ]]; then
+  case "$icon_file" in
+    *.svg)
+      install -Dm644 "$icon_file" /usr/share/icons/hicolor/scalable/apps/antigravity.svg
+      icon_name="antigravity"
+      ;;
+    *.png)
+      install -Dm644 "$icon_file" /usr/share/icons/hicolor/256x256/apps/antigravity.png
+      icon_name="antigravity"
+      ;;
+  esac
+fi
+
+cat > /usr/share/applications/antigravity.desktop <<EOF
+[Desktop Entry]
+Type=Application
+Name=Antigravity
+Comment=Google Antigravity Desktop
+Exec=/usr/local/bin/antigravity-desktop %U
+Icon=${icon_name}
+Terminal=false
+Categories=Development;IDE;
+StartupWMClass=Antigravity
+EOF
+
+update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+echo "[antigravity-desktop] 已安装 Antigravity ${version} -> $app/$main_bin"

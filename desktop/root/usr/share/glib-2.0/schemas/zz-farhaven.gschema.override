@@ -1,5 +1,5 @@
 [org.gnome.shell]
-favorite-apps=['org.gnome.Console.desktop', 'org.gnome.Nautilus.desktop', 'google-chrome.desktop', 'com.anthropic.Claude.desktop', 'claude-code.desktop', 'org.gnome.TextEditor.desktop', 'org.gnome.Settings.desktop']
+favorite-apps=['org.gnome.Console.desktop', 'org.gnome.Nautilus.desktop', 'google-chrome.desktop', 'com.anthropic.Claude.desktop', 'chatgpt.desktop', 'antigravity.desktop', 'claude-code.desktop', 'org.gnome.TextEditor.desktop', 'org.gnome.Settings.desktop']
 welcome-dialog-last-shown-version='51'
 
 [org.gnome.desktop.background]
@@ -18,3 +18,8 @@ last-panel='background'
 
 [org.gnome.desktop.interface]
 enable-animations=false
+monospace-font-name='FiraCode Nerd Font Mono 11'
+
+[org.gnome.Console]
+use-system-font=false
+custom-font='FiraCode Nerd Font Mono 12'

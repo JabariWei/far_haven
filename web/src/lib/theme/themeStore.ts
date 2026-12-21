@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { resolveTheme, THEME_FAMILIES } from './presets'
-import type { FarHavenTheme, ThemeFamilyId, ThemeMode } from './types'
+import type { FarHavenTheme, ThemeFamilyId, ThemeMode, ThemeModePreference } from './types'
 
 const STORAGE_FAMILY_KEY = 'farhaven-theme-family'
 const LEGACY_FAMILY_KEY = 'farhaven-oc-theme-family'
@@ -26,10 +26,21 @@ function readStoredFamily(): ThemeFamilyId {
   return 'farhaven'
 }
 
-function readStoredMode(): ThemeMode {
+function getSystemMode(): ThemeMode {
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+    return 'dark'
+  }
+  return 'light'
+}
+
+function resolveModePreference(pref: ThemeModePreference): ThemeMode {
+  return pref === 'system' ? getSystemMode() : pref
+}
+
+function readStoredModePreference(): ThemeModePreference {
   try {
     const raw = localStorage.getItem(STORAGE_MODE_KEY)
-    if (raw === 'dark' || raw === 'light') return raw
+    if (raw === 'system' || raw === 'dark' || raw === 'light') return raw
     const legacy = localStorage.getItem(LEGACY_MODE_KEY)
     if (legacy === 'dark' || legacy === 'light') {
       localStorage.setItem(STORAGE_MODE_KEY, legacy)
@@ -38,10 +49,7 @@ function readStoredMode(): ThemeMode {
   } catch {
     // ignore storage errors
   }
-  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
-    return 'dark'
-  }
-  return 'light'
+  return 'system'
 }
 
 export function applyThemeToDocument(theme: FarHavenTheme): void {
@@ -175,21 +183,26 @@ export function applyThemeToDocument(theme: FarHavenTheme): void {
 
 interface ThemeStoreState {
   family: ThemeFamilyId
+  modePreference: ThemeModePreference
   mode: ThemeMode
   theme: FarHavenTheme
   setFamily: (family: ThemeFamilyId) => void
-  setMode: (mode: ThemeMode) => void
+  setMode: (pref: ThemeModePreference) => void
   toggleMode: () => void
-  setTheme: (family: ThemeFamilyId, mode: ThemeMode) => void
+  setTheme: (family: ThemeFamilyId, pref: ThemeModePreference) => void
   initialize: () => void
 }
 
 const initialFamily = readStoredFamily()
-const initialMode = readStoredMode()
+const initialPreference = readStoredModePreference()
+const initialMode = resolveModePreference(initialPreference)
 const initialTheme = resolveTheme(initialFamily, initialMode)
+
+let systemListenerAttached = false
 
 export const useThemeStore = create<ThemeStoreState>((set, get) => ({
   family: initialFamily,
+  modePreference: initialPreference,
   mode: initialMode,
   theme: initialTheme,
 
@@ -205,35 +218,47 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
     set({ family, theme })
   },
 
-  setMode: (mode) => {
+  setMode: (pref) => {
     const family = get().family
+    const mode = resolveModePreference(pref)
     const theme = resolveTheme(family, mode)
     try {
-      localStorage.setItem(STORAGE_MODE_KEY, mode)
+      localStorage.setItem(STORAGE_MODE_KEY, pref)
     } catch {
       // ignore storage errors
     }
     applyThemeToDocument(theme)
-    set({ mode, theme })
+    set({ modePreference: pref, mode, theme })
   },
 
   toggleMode: () => {
     get().setMode(get().mode === 'dark' ? 'light' : 'dark')
   },
 
-  setTheme: (family, mode) => {
+  setTheme: (family, pref) => {
+    const mode = resolveModePreference(pref)
     const theme = resolveTheme(family, mode)
     try {
       localStorage.setItem(STORAGE_FAMILY_KEY, family)
-      localStorage.setItem(STORAGE_MODE_KEY, mode)
+      localStorage.setItem(STORAGE_MODE_KEY, pref)
     } catch {
       // ignore storage errors
     }
     applyThemeToDocument(theme)
-    set({ family, mode, theme })
+    set({ family, modePreference: pref, mode, theme })
   },
 
   initialize: () => {
     applyThemeToDocument(get().theme)
+    if (systemListenerAttached || typeof window === 'undefined' || !window.matchMedia) return
+    systemListenerAttached = true
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+      const state = get()
+      if (state.modePreference !== 'system') return
+      const mode = getSystemMode()
+      const theme = resolveTheme(state.family, mode)
+      applyThemeToDocument(theme)
+      set({ mode, theme })
+    })
   }
 }))

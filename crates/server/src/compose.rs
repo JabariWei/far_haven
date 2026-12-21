@@ -151,9 +151,100 @@ pub async fn running() -> Result<String> {
     .await
 }
 
-async fn responds(port: u16) -> bool {
+pub(crate) fn in_container() -> bool {
+    env::var("GOLDCAGE_IN_CONTAINER").ok().as_deref() == Some("1")
+        || Path::new("/.dockerenv").exists()
+}
+
+pub(crate) fn probe_host() -> String {
+    if let Some(host) = env::var("GOLDCAGE_PROBE_HOST").ok().filter(|s| !s.is_empty()) {
+        return host;
+    }
+    if in_container() {
+        "host.docker.internal".to_string()
+    } else {
+        "127.0.0.1".to_string()
+    }
+}
+
+pub(crate) fn parse_published_ports(text: &str) -> std::collections::HashSet<u16> {
+    let mut out = std::collections::HashSet::new();
+    for entry in text.split(|c| c == ',' || c == '\n') {
+        let Some((left, _)) = entry.trim().split_once("->") else {
+            continue;
+        };
+        let Some(port) = left.rsplit(':').next() else {
+            continue;
+        };
+        let port = port.split('-').next().unwrap_or(port);
+        if let Ok(p) = port.parse::<u16>() {
+            out.insert(p);
+        }
+    }
+    out
+}
+
+pub(crate) async fn published_host_ports() -> std::collections::HashSet<u16> {
+    capture(
+        docker().args(["ps", "-a", "--format", "{{.Ports}}"]),
+        1048576,
+        "无法读取端口占用",
+    )
+    .await
+    .map(|text| parse_published_ports(&text))
+    .unwrap_or_default()
+}
+
+async fn responds_in_desktop(project: &str) -> bool {
+    let filter = format!("label=com.docker.compose.project={project}");
+    let Ok(ids) = capture(
+        docker().args([
+            "ps",
+            "-q",
+            "--filter",
+            &filter,
+            "--filter",
+            "label=com.docker.compose.service=desktop",
+        ]),
+        4096,
+        "检查桌面容器失败",
+    )
+    .await
+    else {
+        return false;
+    };
+    let Some(cid) = ids.split_whitespace().next() else {
+        return false;
+    };
+    exit(
+        docker().args([
+            "exec",
+            cid,
+            "curl",
+            "-fsS",
+            "-o",
+            "/dev/null",
+            "--max-time",
+            "2",
+            "http://127.0.0.1:3000/",
+        ]),
+        6,
+    )
+    .await
+    .is_ok_and(|code| code == 0)
+}
+
+async fn responds(project: &str, port: u16) -> bool {
+    if responds_host(port).await {
+        return true;
+    }
+    in_container() && responds_in_desktop(project).await
+}
+
+async fn responds_host(port: u16) -> bool {
+    let host = probe_host();
     let probe = async {
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
+        let mut stream = TcpStream::connect((host.as_str(), port)).await?;
         stream
             .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
             .await?;
@@ -193,7 +284,7 @@ pub async fn status(item: &Instance, lines: &str) -> &'static str {
     }
     match (net, desktop, mapped) {
         (false, false, _) => "stopped",
-        (true, true, true) if guarded && responds(item.port).await => "ready",
+        (true, true, true) if guarded && responds(&item.project, item.port).await => "ready",
         _ => "partial",
     }
 }
@@ -691,5 +782,20 @@ impl Instance {
 
     pub fn project_command(&self) -> Command {
         self.agent_exec(&["project", "--serve"])
+    }
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::parse_published_ports;
+
+    #[test]
+    fn parses_published_host_ports() {
+        let ports = parse_published_ports("127.0.0.1:3100->3000/tcp, 0.0.0.0:8080->80/tcp\n:::9000->9000/tcp\n3000/tcp");
+        assert!(ports.contains(&3100));
+        assert!(ports.contains(&8080));
+        assert!(ports.contains(&9000));
+        assert!(!ports.contains(&3000));
+        assert_eq!(ports.len(), 3);
     }
 }

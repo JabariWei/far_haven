@@ -4,6 +4,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import {
   RiAddLine,
   RiArrowLeftLine,
+  RiComputerLine,
   RiEyeLine,
   RiFolder3Line,
   RiGitBranchLine,
@@ -58,9 +59,9 @@ export function CommandPalette({
   const toggleDockPosition = useWorkbenchUiStore((s) => s.toggleDockPosition)
 
   const family = useThemeStore((s) => s.family)
-  const mode = useThemeStore((s) => s.mode)
+  const modePreference = useThemeStore((s) => s.modePreference)
   const setFamily = useThemeStore((s) => s.setFamily)
-  const toggleMode = useThemeStore((s) => s.toggleMode)
+  const setMode = useThemeStore((s) => s.setMode)
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -182,14 +183,21 @@ export function CommandPalette({
               )}
 
               <Command.Group heading="主题与外观">
-                <Command.Item onSelect={() => run(toggleMode)}>
-                  {mode === 'dark' ? (
-                    <RiSunLine className="w-4 h-4 text-[var(--surface-muted-foreground)]" />
-                  ) : (
-                    <RiMoonLine className="w-4 h-4 text-[var(--surface-muted-foreground)]" />
-                  )}
-                  <span>切换到{mode === 'dark' ? '浅色' : '深色'}模式</span>
-                </Command.Item>
+                {(
+                  [
+                    ['system', '跟随系统', RiComputerLine],
+                    ['light', '浅色模式', RiSunLine],
+                    ['dark', '深色模式', RiMoonLine]
+                  ] as const
+                ).map(([id, label, Icon]) => (
+                  <Command.Item key={id} onSelect={() => run(() => setMode(id))}>
+                    <Icon className="w-4 h-4 text-[var(--surface-muted-foreground)]" />
+                    <span className="flex-1">外观：{label}</span>
+                    {modePreference === id && (
+                      <span className="text-[11px] text-[var(--primary-base)]">当前</span>
+                    )}
+                  </Command.Item>
+                ))}
                 {THEME_FAMILIES.map((item) => (
                   <Command.Item key={item.id} onSelect={() => run(() => setFamily(item.id))}>
                     <RiPaletteLine className="w-4 h-4 text-[var(--surface-muted-foreground)]" />

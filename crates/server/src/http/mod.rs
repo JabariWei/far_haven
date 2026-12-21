@@ -199,7 +199,10 @@ async fn list(State(app): State<App>) -> Api<Json<Value>> {
     Ok(Json(json!({
         "instances": rows,
         "dockerError": running.err(),
-        "platform": env::consts::OS,
+        "platform": env::var("GOLDCAGE_HOST_PLATFORM")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| env::consts::OS.to_string()),
     })))
 }
 

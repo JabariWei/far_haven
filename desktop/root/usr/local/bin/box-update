@@ -19,6 +19,12 @@ dnf -y --refresh --repo=fedora --repo=updates --repo=google-chrome upgrade googl
   fail 1 "Chrome 升级失败，请检查代理和 DNF 软件源"
 /usr/local/bin/box-claude-desktop || fail 1 "Claude Desktop 升级失败，请检查代理或软件包签名"
 after_desktop="$(cat /usr/lib/claude-desktop/.version)" || fail 1 "Claude Desktop 版本读取失败"
+if [ -x /usr/local/bin/box-codex-desktop ]; then
+  /usr/local/bin/box-codex-desktop || log "Codex Desktop 升级跳过或失败，请稍后重试"
+fi
+if [ -x /usr/local/bin/box-antigravity-desktop ]; then
+  /usr/local/bin/box-antigravity-desktop || log "Antigravity Desktop 升级跳过或失败，请稍后重试"
+fi
 
 # 2) CLI 失败时也要为已升级的系统包刷新策略和启动器。
 status=0

@@ -1,5 +1,14 @@
 import { useEffect, useState } from 'react'
-import { RiEyeLine, RiEyeOffLine, RiLoader4Line, RiMoonLine, RiSunLine } from '@remixicon/react'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import {
+  RiCheckLine,
+  RiComputerLine,
+  RiEyeLine,
+  RiEyeOffLine,
+  RiLoader4Line,
+  RiMoonLine,
+  RiSunLine
+} from '@remixicon/react'
 import brandIcon from '../../../docs/assets/farhaven.png'
 import { ServerArt } from '@/components/layout/ServerArt'
 import { useThemeStore } from '@/lib/theme/themeStore'
@@ -13,8 +22,17 @@ export function LoginPage() {
   const setupPassword = useServerStore((s) => s.setupPassword)
   const login = useServerStore((s) => s.login)
   const mode = useThemeStore((s) => s.mode)
-  const toggleMode = useThemeStore((s) => s.toggleMode)
+  const modePreference = useThemeStore((s) => s.modePreference)
+  const setThemeMode = useThemeStore((s) => s.setMode)
   const dark = mode === 'dark'
+  const modeLabel =
+    modePreference === 'system'
+      ? `跟随系统（当前${dark ? '深色' : '浅色'}）`
+      : modePreference === 'dark'
+        ? '深色'
+        : '浅色'
+  const ModeIcon =
+    modePreference === 'system' ? RiComputerLine : modePreference === 'dark' ? RiMoonLine : RiSunLine
 
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
@@ -93,22 +111,52 @@ export function LoginPage() {
             <span className="text-base sm:text-lg tracking-tight">FarHaven（远栖）</span>
           </div>
 
-          <button
-            type="button"
-            onClick={toggleMode}
-            aria-label={dark ? '切换浅色' : '切换深色'}
-            title={dark ? '切换浅色' : '切换深色'}
-            className="inline-flex items-center justify-center w-9 h-9 rounded-full cursor-pointer transition-colors"
-            style={{
-              color: 'var(--login-toggle-ink)',
-              background: 'var(--login-toggle-bg)',
-              border: '1px solid var(--login-toggle-border)',
-              boxShadow: 'var(--login-toggle-shadow)',
-              backdropFilter: 'blur(12px)'
-            }}
-          >
-            {dark ? <RiSunLine className="w-4 h-4" /> : <RiMoonLine className="w-4 h-4" />}
-          </button>
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <button
+                type="button"
+                aria-label={`外观模式：${modeLabel}`}
+                title={`外观模式：${modeLabel}`}
+                className="inline-flex items-center justify-center w-9 h-9 rounded-full cursor-pointer transition-colors"
+                style={{
+                  color: 'var(--login-toggle-ink)',
+                  background: 'var(--login-toggle-bg)',
+                  border: '1px solid var(--login-toggle-border)',
+                  boxShadow: 'var(--login-toggle-shadow)',
+                  backdropFilter: 'blur(12px)'
+                }}
+              >
+                <ModeIcon className="w-4 h-4" />
+              </button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                align="end"
+                sideOffset={8}
+                className="oc-glass-popover z-50 w-44 p-1.5 border border-[var(--oc-edge)] text-[var(--surface-foreground)]"
+              >
+                {(
+                  [
+                    ['system', '跟随系统', RiComputerLine],
+                    ['light', '浅色', RiSunLine],
+                    ['dark', '深色', RiMoonLine]
+                  ] as const
+                ).map(([id, label, Icon]) => (
+                  <DropdownMenu.Item
+                    key={id}
+                    onSelect={() => setThemeMode(id)}
+                    className="flex items-center gap-2.5 px-2 py-1.5 rounded-md text-xs outline-none cursor-pointer data-[highlighted]:bg-[var(--interactive-selection)]"
+                  >
+                    <Icon className="w-3.5 h-3.5 text-[var(--surface-muted-foreground)]" />
+                    <span className="flex-1">{label}</span>
+                    {modePreference === id && (
+                      <RiCheckLine className="w-3.5 h-3.5 text-[var(--primary-base)]" />
+                    )}
+                  </DropdownMenu.Item>
+                ))}
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
         </div>
       </header>
 

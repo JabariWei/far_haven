@@ -1,0 +1,33 @@
+# FarHaven（远栖）管理面板：在 Docker 中常驻运行，打开 Docker 即可登录。
+#   docker compose -f compose.panel.yaml up -d --build
+# 项目目录以相同路径挂入容器，这样面板调用 docker compose 时的挂载路径与宿主机一致。
+
+name: farhaven-panel
+
+services:
+  panel:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+      extra_hosts:
+        - "host.docker.internal:host-gateway"
+      args:
+        PANEL_BASE_IMAGE: "${PANEL_BASE_IMAGE:-goldcage-work-net:latest}"
+    image: farhaven-panel:latest
+    container_name: farhaven-panel
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      GOLDCAGE_HOST: "0.0.0.0"
+      GOLDCAGE_PORT: "8787"
+      GOLDCAGE_IN_CONTAINER: "1"
+      GOLDCAGE_PROBE_HOST: "host.docker.internal"
+      GOLDCAGE_HOST_PLATFORM: "${GOLDCAGE_HOST_PLATFORM:-macos}"
+    working_dir: "${FARHAVEN_ROOT:-/Volumes/workspace/far_haven}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - "${FARHAVEN_ROOT:-/Volumes/workspace/far_haven}:${FARHAVEN_ROOT:-/Volumes/workspace/far_haven}"
+    ports:
+      # 仅绑定本机回环，局域网其他设备无法访问
+      - "127.0.0.1:${GOLDCAGE_PORT:-8787}:8787"

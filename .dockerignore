@@ -13,3 +13,5 @@ compose.override.*
 *.tar.gz
 *.log
 __pycache__/
+.goldcage-auth.json
+.goldcage-token*

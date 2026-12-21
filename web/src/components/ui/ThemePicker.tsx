@@ -1,5 +1,5 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { RiCheckLine, RiMoonLine, RiPaletteLine, RiSunLine } from '@remixicon/react'
+import { RiCheckLine, RiComputerLine, RiMoonLine, RiPaletteLine, RiSunLine } from '@remixicon/react'
 import { THEME_FAMILIES } from '@/lib/theme/presets'
 import { useThemeStore } from '@/lib/theme/themeStore'
 import { cn } from '@/lib/utils'
@@ -12,6 +12,7 @@ interface ThemePickerProps {
 export function ThemePicker({ className, compact = false }: ThemePickerProps) {
   const family = useThemeStore((s) => s.family)
   const mode = useThemeStore((s) => s.mode)
+  const modePreference = useThemeStore((s) => s.modePreference)
   const setFamily = useThemeStore((s) => s.setFamily)
   const setMode = useThemeStore((s) => s.setMode)
 
@@ -30,7 +31,7 @@ export function ThemePicker({ className, compact = false }: ThemePickerProps) {
             className
           )}
           aria-label="切换主题与外观"
-          title={`主题：${currentFamily.name} (${mode === 'dark' ? '深色' : '浅色'})`}
+          title={`主题：${currentFamily.name} (${modePreference === 'system' ? `跟随系统·${mode === 'dark' ? '深色' : '浅色'}` : mode === 'dark' ? '深色' : '浅色'})`}
         >
           <RiPaletteLine className="w-4 h-4 shrink-0" />
           {!compact && <span className="hidden lg:inline">{currentFamily.name}</span>}
@@ -46,13 +47,26 @@ export function ThemePicker({ className, compact = false }: ThemePickerProps) {
           <DropdownMenu.Label className="px-2 py-1 text-[11px] font-medium uppercase tracking-wider text-[var(--surface-muted-foreground)]">
             外观模式
           </DropdownMenu.Label>
-          <div className="grid grid-cols-2 gap-1 px-1 pb-1.5">
+          <div className="grid grid-cols-3 gap-1 px-1 pb-1.5">
+            <button
+              type="button"
+              onClick={() => setMode('system')}
+              className={cn(
+                'flex items-center justify-center gap-1 h-7 rounded-[calc(0.375rem*var(--oc-corners,1))] text-xs cursor-pointer transition-colors',
+                modePreference === 'system'
+                  ? 'bg-[var(--interactive-selection)] text-[var(--surface-foreground)] font-medium'
+                  : 'text-[var(--surface-muted-foreground)] hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)]'
+              )}
+            >
+              <RiComputerLine className="w-3.5 h-3.5" />
+              跟随系统
+            </button>
             <button
               type="button"
               onClick={() => setMode('light')}
               className={cn(
-                'flex items-center justify-center gap-1.5 h-7 rounded-[calc(0.375rem*var(--oc-corners,1))] text-xs cursor-pointer transition-colors',
-                mode === 'light'
+                'flex items-center justify-center gap-1 h-7 rounded-[calc(0.375rem*var(--oc-corners,1))] text-xs cursor-pointer transition-colors',
+                modePreference === 'light'
                   ? 'bg-[var(--interactive-selection)] text-[var(--surface-foreground)] font-medium'
                   : 'text-[var(--surface-muted-foreground)] hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)]'
               )}
@@ -64,8 +78,8 @@ export function ThemePicker({ className, compact = false }: ThemePickerProps) {
               type="button"
               onClick={() => setMode('dark')}
               className={cn(
-                'flex items-center justify-center gap-1.5 h-7 rounded-[calc(0.375rem*var(--oc-corners,1))] text-xs cursor-pointer transition-colors',
-                mode === 'dark'
+                'flex items-center justify-center gap-1 h-7 rounded-[calc(0.375rem*var(--oc-corners,1))] text-xs cursor-pointer transition-colors',
+                modePreference === 'dark'
                   ? 'bg-[var(--interactive-selection)] text-[var(--surface-foreground)] font-medium'
                   : 'text-[var(--surface-muted-foreground)] hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)]'
               )}
