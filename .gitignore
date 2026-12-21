@@ -14,6 +14,7 @@ instances/
 /web/node_modules/
 /web/dist/
 /.goldcage-token
+/.goldcage-auth.json
 .openchamber/
 
 # 内部交接与备份文件

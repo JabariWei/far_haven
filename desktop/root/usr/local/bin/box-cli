@@ -1,34 +1,239 @@
 #!/bin/bash
-# init 只在缺失时安装；update 也负责补装。10 安装失败，11 更新失败，12 结果不可用。
+# 管理 4 个 AI CLI：claude、codex、opencode、agy。
+# init：跳过已可执行项，仅对缺失项尝试安装，单项失败不阻断其余项。
+# update：更新已安装的 CLI，并输出中文状态与版本。
 set -uo pipefail
-if [ "$(id -u)" = 0 ]; then
-  exec sudo -u abc env HOME=/config /usr/local/bin/box-cli "$@"
-fi
-export PATH="/config/.local/bin:$PATH"
-cli=/config/.local/bin/claude
+
 case "${1:-}" in init|update) ;; *) echo "用法：box-cli init|update" >&2; exit 2 ;; esac
-fail() { echo "[cli] Claude Code CLI $2" >&2; exit "$1"; }
+mode="$1"
 
-if [ ! -x "$cli" ]; then
-  echo "[cli] 正在安装 Claude Code CLI..."
-  installer="$(mktemp)" || fail 10 "安装失败：无法创建临时文件"
-  trap 'rm -f "$installer"' EXIT
-  curl -fsSL https://claude.ai/install.sh > "$installer" || fail 10 "安装失败：下载安装脚本失败"
-  [ -s "$installer" ] && bash "$installer" || fail 10 "安装失败：安装脚本未成功执行"
-  [ -x "$cli" ] || fail 10 "安装失败：未生成 $cli"
-  result=已安装
-elif [ "$1" = init ]; then
-  exit 0
-else
-  echo "[cli] 正在检查 Claude Code CLI 更新..."
-  before="$("$cli" --version 2>/dev/null)" || before=""
-  "$cli" update || fail 11 "更新失败"
-  result=更新完成
+export PATH="/config/.local/bin:/config/.opencode/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+resolve_cli() {
+  local name="$1" cand found
+  for cand in \
+    "/config/.local/bin/$name" \
+    "/config/.opencode/bin/$name" \
+    "/usr/local/bin/$name" \
+    "/usr/bin/$name"; do
+    if [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  found="$(command -v "$name" 2>/dev/null || true)"
+  if [ -n "$found" ] && [ -x "$found" ]; then
+    printf '%s\n' "$found"
+    return 0
+  fi
+  return 1
+}
+
+run_as_abc() {
+  if [ "$(id -u)" = 0 ]; then
+    sudo -u abc env HOME=/config PATH="$PATH" "$@"
+  else
+    env HOME=/config PATH="$PATH" "$@"
+  fi
+}
+
+cli_version() {
+  local path="$1" out
+  out="$(run_as_abc "$path" --version 2>/dev/null | head -n 1 || true)"
+  if [ -z "$out" ]; then
+    out="未知版本"
+  fi
+  printf '%s\n' "$out"
+}
+
+install_script_cli() {
+  local label="$1" bin="$2" url="$3" target_home="$4" installer found=""
+  echo "[cli] 正在安装 ${label}..."
+  installer="$(mktemp)" || { echo "[cli] ${label} 安装失败：无法创建临时文件" >&2; return 1; }
+  if ! curl -fsSL --retry 3 "$url" > "$installer" || [ ! -s "$installer" ]; then
+    rm -f "$installer"
+    echo "[cli] ${label} 安装失败：下载安装脚本失败" >&2
+    return 1
+  fi
+  if [ "$target_home" = "/opt/farhaven-clis" ] && [ "$(id -u)" = 0 ]; then
+    install -d -m 755 /opt/farhaven-clis
+    if ! HOME=/opt/farhaven-clis bash "$installer"; then
+      rm -f "$installer"
+      echo "[cli] ${label} 安装失败：安装脚本执行失败" >&2
+      return 1
+    fi
+    rm -f "$installer"
+    for cand in \
+      "/opt/farhaven-clis/.local/bin/$bin" \
+      "/opt/farhaven-clis/.antigravity/bin/$bin" \
+      "/opt/farhaven-clis/bin/$bin"; do
+      if [ -x "$cand" ]; then found="$cand"; break; fi
+    done
+    if [ -z "$found" ]; then
+      found="$(find /opt/farhaven-clis -maxdepth 5 \( -type f -o -type l \) -name "$bin" -perm /111 2>/dev/null | head -n 1 || true)"
+    fi
+    if [ -n "$found" ]; then
+      ln -sfn "$found" "/usr/local/bin/$bin"
+      chmod -R a+rX /opt/farhaven-clis
+    fi
+  else
+    if ! run_as_abc bash "$installer"; then
+      rm -f "$installer"
+      echo "[cli] ${label} 安装失败：安装脚本执行失败" >&2
+      return 1
+    fi
+    rm -f "$installer"
+  fi
+  if resolve_cli "$bin" >/dev/null; then
+    echo "[cli] ${label} 已安装：$(cli_version "$(resolve_cli "$bin")")"
+    return 0
+  fi
+  echo "[cli] ${label} 安装失败：未找到可执行文件 ${bin}" >&2
+  return 1
+}
+
+install_npm_cli() {
+  local label="$1" bin="$2" pkg="$3"
+  echo "[cli] 正在安装 ${label}（${pkg}）..."
+  if [ "$(id -u)" = 0 ]; then
+    npm install -g "$pkg" || { echo "[cli] ${label} 安装失败" >&2; return 1; }
+  else
+    echo "[cli] ${label} 需要 root 权限进行全局 npm 安装，请运行 sudo box-cli ${mode}" >&2
+    return 1
+  fi
+  if resolve_cli "$bin" >/dev/null; then
+    echo "[cli] ${label} 已安装：$(cli_version "$(resolve_cli "$bin")")"
+    return 0
+  fi
+  echo "[cli] ${label} 安装失败：未找到可执行文件 ${bin}" >&2
+  return 1
+}
+
+label_of() {
+  case "$1" in
+    claude) echo "Claude Code CLI" ;;
+    codex) echo "Codex CLI" ;;
+    opencode) echo "OpenCode CLI" ;;
+    agy) echo "Antigravity CLI" ;;
+  esac
+}
+
+if [ "$mode" = init ]; then
+  rc=0
+  for bin in claude codex opencode agy; do
+    label="$(label_of "$bin")"
+    if path="$(resolve_cli "$bin")"; then
+      echo "[cli] ${label} 已就绪（$path）：$(cli_version "$path")"
+      continue
+    fi
+    case "$bin" in
+      claude) install_script_cli "$label" claude "https://claude.ai/install.sh" "/config" || rc=10 ;;
+      agy) install_script_cli "$label" agy "https://antigravity.google/cli/install.sh" "/config" || rc=10 ;;
+      codex) install_npm_cli "$label" codex "@openai/codex" || rc=10 ;;
+      opencode) install_npm_cli "$label" opencode "@opencode/cli" || rc=10 ;;
+    esac
+  done
+  exit "$rc"
 fi
 
-after="$("$cli" --version)" && [ -n "$after" ] || fail 12 "校验失败：无法读取版本"
-if [ -n "${before:-}" ] && [ "$before" != "$after" ]; then
-  echo "[cli] Claude Code CLI 已更新：$before → $after"
-else
-  echo "[cli] Claude Code CLI $result：$after"
+# update 模式
+rc=0
+npm_targets=()
+
+for bin in claude codex opencode agy; do
+  label="$(label_of "$bin")"
+  path="$(resolve_cli "$bin" || true)"
+  if [ -z "$path" ]; then
+    echo "[cli] ${label} 未安装，尝试补装..."
+    case "$bin" in
+      claude) install_script_cli "$label" claude "https://claude.ai/install.sh" "/opt/farhaven-clis" || rc=11 ;;
+      agy) install_script_cli "$label" agy "https://antigravity.google/cli/install.sh" "/opt/farhaven-clis" || rc=11 ;;
+      codex) install_npm_cli "$label" codex "@openai/codex" || rc=11 ;;
+      opencode) install_npm_cli "$label" opencode "@opencode/cli" || rc=11 ;;
+    esac
+    continue
+  fi
+
+  before="$(cli_version "$path")"
+  case "$bin" in
+    claude)
+      echo "[cli] 正在检查 ${label} 更新..."
+      if [[ "$path" == /config/* ]]; then
+        run_as_abc "$path" update || { echo "[cli] ${label} 更新失败" >&2; rc=11; continue; }
+      elif [ "$(id -u)" = 0 ]; then
+        HOME=/opt/farhaven-clis "$path" update || install_script_cli "$label" claude "https://claude.ai/install.sh" "/opt/farhaven-clis" || { rc=11; continue; }
+        chmod -R a+rX /opt/farhaven-clis
+      else
+        "$path" update || { echo "[cli] ${label} 更新失败" >&2; rc=11; continue; }
+      fi
+      after="$(cli_version "$(resolve_cli claude || echo "$path")")"
+      if [ "$before" != "$after" ]; then
+        echo "[cli] ${label} 已更新：${before} → ${after}"
+      else
+        echo "[cli] ${label} 已是最新：${after}"
+      fi
+      ;;
+    codex)
+      npm_targets+=("@openai/codex")
+      ;;
+    opencode)
+      npm_targets+=("@opencode/cli")
+      ;;
+    agy)
+      echo "[cli] 正在检查 ${label} 更新..."
+      if [[ "$path" == /config/* ]]; then
+        if ! run_as_abc "$path" update 2>/dev/null; then
+          install_script_cli "$label" agy "https://antigravity.google/cli/install.sh" "/config" || { rc=11; continue; }
+        fi
+      elif [ "$(id -u)" = 0 ]; then
+        if ! HOME=/opt/farhaven-clis "$path" update 2>/dev/null; then
+          install_script_cli "$label" agy "https://antigravity.google/cli/install.sh" "/opt/farhaven-clis" || { rc=11; continue; }
+        fi
+        chmod -R a+rX /opt/farhaven-clis
+      else
+        if ! "$path" update 2>/dev/null; then
+          install_script_cli "$label" agy "https://antigravity.google/cli/install.sh" "/config" || { rc=11; continue; }
+        fi
+      fi
+      after="$(cli_version "$(resolve_cli agy || echo "$path")")"
+      if [ "$before" != "$after" ]; then
+        echo "[cli] ${label} 已更新：${before} → ${after}"
+      else
+        echo "[cli] ${label} 已是最新：${after}"
+      fi
+      ;;
+  esac
+done
+
+if [ "${#npm_targets[@]}" -gt 0 ]; then
+  echo "[cli] 正在更新 npm CLI：${npm_targets[*]}..."
+  if [ "$(id -u)" = 0 ]; then
+    declare -A npm_before=()
+    for pkg in "${npm_targets[@]}"; do
+      bin=codex; [ "$pkg" = "@opencode/cli" ] && bin=opencode
+      p="$(resolve_cli "$bin" || true)"
+      npm_before["$bin"]="$( [ -n "$p" ] && cli_version "$p" || echo '未知版本' )"
+    done
+    if npm update -g "${npm_targets[@]}"; then
+      for pkg in "${npm_targets[@]}"; do
+        bin=codex; [ "$pkg" = "@opencode/cli" ] && bin=opencode
+        label="$(label_of "$bin")"
+        p="$(resolve_cli "$bin" || true)"
+        after="$( [ -n "$p" ] && cli_version "$p" || echo '未知版本' )"
+        if [ "${npm_before[$bin]}" != "$after" ]; then
+          echo "[cli] ${label} 已更新：${npm_before[$bin]} → ${after}"
+        else
+          echo "[cli] ${label} 已是最新：${after}"
+        fi
+      done
+    else
+      echo "[cli] npm CLI 更新失败：${npm_targets[*]}" >&2
+      rc=11
+    fi
+  else
+    echo "[cli] 更新全局 npm CLI（${npm_targets[*]}）需要 root 权限，请运行 sudo box-cli update" >&2
+    rc=11
+  fi
 fi
+
+exit "$rc"

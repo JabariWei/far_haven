@@ -1777,3 +1777,19 @@ const submit = async () => {
 8. 禁止暗色模式写两套模板。
 9. 禁止新增 5/7/9/13/15px 间距。
 10. 禁止把业务字段写进基础组件。
+
+---
+
+## 14. FarHaven 工作台演进：React 19 + OpenChamber 设计系统（2026-12）
+
+> 本章覆盖旧版第 0/13 节中关于 Vue / Element Plus 的栈约束，作为 FarHaven 工作台的当前唯一实现标准。
+
+- **技术栈**：React 19 + Vite 7 + TypeScript + Tailwind CSS 4 + Zustand + Radix UI + `@remixicon/react` + `cmdk` + `sonner` + CodeMirror 6 + xterm.js。
+- **主题与色彩系统**（`src/styles/openchamber.css` + `src/lib/theme/`）：
+  - 内置 4 套家族 × 明暗 8 套主题：`openchamber`（默认暖纸白 `#fdfcfa` / 暖墨黑 `#120f0e` + 陶土橙 `#b35017` / `#da7c47`）、`vitesse`、`tokyonight`、`linear`。
+  - 统一语义变量：`--surface-*`、`--primary-*`、`--interactive-*`、`--status-*`、`--chat-*`、`--markdown-*`、`--tools-*`、`--syntax-*`，以及 `--oc-elevation-{button,raised,floating}`、`--oc-edge-*`、`--oc-motion-*`、`--text-*`。
+  - 无外部 CDN 字体请求，严格遵循 `default-src 'self'` CSP 策略。
+- **流畅度引擎**（`src/chat/engine/`）：
+  - `transcriptWindow.ts`（3 屏构建 / 6 屏回收）、`transcriptIdleBuild.ts`（4ms 空闲时间片）、`transcriptAnchor.ts`（滚动锚定）、`rowHeightMemory.ts`（4000 条 LRU 行高记忆）、`heightMotion.ts`（临界阻尼弹簧高度过渡）、`follow-glide.ts`（弹簧跟随）与 `stream-text-commit.ts`（块级流式提交）。
+- **多 CLI 统一接入**（`src/chat-protocol.ts` + `src/components/chat/`）：
+  - 原生对接 `claude`（Claude Code）、`codex`（Codex CLI）、`antigravity`（`agy`）、`opencode`（OpenCode），通过 `providers` 探测实时显示可用状态、版本与能力位。

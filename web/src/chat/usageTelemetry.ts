@@ -1,0 +1,249 @@
+/**
+ * Pure telemetry helpers derived from chat turns, matching OpenChamber's
+ * ContextUsageDisplay and WorkStatusPanel metrics.
+ */
+import type { ProviderId, UsageStats } from '../chat-protocol.ts'
+import { extractToolFilePath, classifyToolPhase, type ChatTurn } from './activity-groups.ts'
+
+export type UsageTone = 'safe' | 'warn' | 'critical'
+
+export interface SessionTelemetry {
+  turnCount: number
+  userTurns: number
+  contextLimit: number
+  latestContextTokens: number
+  hasMeasuredContext: boolean
+  contextPercent: number
+  contextTone: UsageTone
+  totalInputTokens: number
+  totalOutputTokens: number
+  totalCacheReadTokens: number
+  cacheHitPercent: number | null
+  recordedCostUsd: number
+  estimatedCostUsd: number
+  displayCostUsd: number
+  costIsEstimated: boolean
+  hasCostData: boolean
+  lastDurationMs: number | null
+  lastTokensPerSec: number | null
+  totalDurationMs: number
+  toolsTotal: number
+  toolsExplore: number
+  toolsEdit: number
+  toolsRun: number
+  toolsFailed: number
+  toolsDenied: number
+  touchedFiles: string[]
+}
+
+const DEFAULT_CONTEXT_LIMITS: Record<ProviderId, number> = {
+  claude: 200_000,
+  codex: 200_000,
+  antigravity: 1_000_000,
+  opencode: 200_000
+}
+
+/** Public approximate per-1M-token USD pricing used ONLY when a CLI reports missing/zero cost. */
+const FALLBACK_PRICING: Record<ProviderId, { input: number; output: number; cacheRead: number }> = {
+  claude: { input: 3.0, output: 15.0, cacheRead: 0.3 },
+  codex: { input: 1.5, output: 6.0, cacheRead: 0.375 },
+  antigravity: { input: 1.25, output: 5.0, cacheRead: 0.3125 },
+  opencode: { input: 3.0, output: 15.0, cacheRead: 0.3 }
+}
+
+export function resolveContextLimit(provider: ProviderId, model?: string): number {
+  const m = (model || '').toLowerCase()
+  if (m.includes('1m')) return 1_000_000
+  if (m.includes('gemini')) return 1_000_000
+  if (m.includes('gpt-5') || m.includes('codex')) return 400_000
+  return DEFAULT_CONTEXT_LIMITS[provider] ?? 200_000
+}
+
+export function resolveUsageTone(percent: number): UsageTone {
+  if (percent >= 90) return 'critical'
+  if (percent >= 75) return 'warn'
+  return 'safe'
+}
+
+export function formatTokensCompact(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens <= 0) return '0'
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}K`
+  return String(Math.round(tokens))
+}
+
+export function formatUsd(cost: number, estimated = false): string {
+  if (!Number.isFinite(cost) || cost <= 0) return '$0.00'
+  const prefix = estimated ? '≈$' : '$'
+  if (cost < 0.001) return `${prefix}${cost.toFixed(4)}`
+  if (cost < 0.1) return `${prefix}${cost.toFixed(3)}`
+  return `${prefix}${cost.toFixed(2)}`
+}
+
+export function formatDurationCompact(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0s'
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  const secs = ms / 1000
+  if (secs < 60) return `${secs.toFixed(1)}s`
+  const mins = Math.floor(secs / 60)
+  const rem = Math.round(secs % 60)
+  return `${mins}m${rem > 0 ? `${rem}s` : ''}`
+}
+
+export function estimateTurnCostUsd(usage: UsageStats, provider: ProviderId, model?: string): number {
+  const m = (model || '').toLowerCase()
+  let rate = FALLBACK_PRICING[provider] ?? FALLBACK_PRICING.claude
+  if (m.includes('opus')) {
+    rate = { input: 15.0, output: 75.0, cacheRead: 1.5 }
+  } else if (m.includes('haiku')) {
+    rate = { input: 0.8, output: 4.0, cacheRead: 0.08 }
+  } else if (m.includes('flash')) {
+    rate = { input: 0.15, output: 0.6, cacheRead: 0.0375 }
+  } else if (m.includes('mini')) {
+    rate = { input: 0.4, output: 1.6, cacheRead: 0.1 }
+  }
+  const input = Math.max(0, usage.input_tokens ?? 0)
+  const output = Math.max(0, usage.output_tokens ?? 0)
+  const cacheRead = Math.max(0, usage.cache_read_tokens ?? 0)
+  return (input * rate.input + output * rate.output + cacheRead * rate.cacheRead) / 1_000_000
+}
+
+export function computeSessionTelemetry(
+  turns: readonly ChatTurn[],
+  provider: ProviderId,
+  model?: string
+): SessionTelemetry {
+  const contextLimit = resolveContextLimit(provider, model)
+  let userTurns = 0
+  let totalInputTokens = 0
+  let totalOutputTokens = 0
+  let totalCacheReadTokens = 0
+  let recordedCostUsd = 0
+  let estimatedCostUsd = 0
+  let hasRecordedPositiveCost = false
+  let hasAnyTokens = false
+  let latestContextTokens = 0
+  let lastDurationMs: number | null = null
+  let lastTokensPerSec: number | null = null
+  let totalDurationMs = 0
+
+  let toolsTotal = 0
+  let toolsExplore = 0
+  let toolsEdit = 0
+  let toolsRun = 0
+  let toolsFailed = 0
+  let toolsDenied = 0
+  const fileSet = new Set<string>()
+  const touchedFiles: string[] = []
+
+  const recordFile = (path: string | null) => {
+    if (!path || fileSet.has(path)) return
+    fileSet.add(path)
+    touchedFiles.push(path)
+  }
+
+  for (const turn of turns) {
+    if (turn.userText) userTurns += 1
+
+    const u = turn.usage
+    if (u) {
+      const inp = Math.max(0, u.input_tokens ?? 0)
+      const out = Math.max(0, u.output_tokens ?? 0)
+      const cache = Math.max(0, u.cache_read_tokens ?? 0)
+      if (inp > 0 || out > 0 || cache > 0) {
+        hasAnyTokens = true
+        totalInputTokens += inp
+        totalOutputTokens += out
+        totalCacheReadTokens += cache
+        if (inp + cache > 0) {
+          latestContextTokens = inp + cache
+        }
+      }
+      if (typeof u.cost_usd === 'number' && Number.isFinite(u.cost_usd) && u.cost_usd > 0) {
+        recordedCostUsd += u.cost_usd
+        hasRecordedPositiveCost = true
+      } else if (inp > 0 || out > 0 || cache > 0) {
+        estimatedCostUsd += estimateTurnCostUsd(u, provider, model)
+      }
+      if (typeof u.duration_ms === 'number' && Number.isFinite(u.duration_ms) && u.duration_ms > 0) {
+        totalDurationMs += u.duration_ms
+        lastDurationMs = u.duration_ms
+        lastTokensPerSec = out > 0 ? out / (u.duration_ms / 1000) : null
+      }
+    }
+
+    for (const part of turn.parts) {
+      if (part.kind === 'tool') {
+        toolsTotal += 1
+        const phase = classifyToolPhase(part.tool.name)
+        if (phase === 'explore') toolsExplore += 1
+        else if (phase === 'edit') toolsEdit += 1
+        else if (phase === 'run') toolsRun += 1
+        if (part.tool.status === 'failed') toolsFailed += 1
+        else if (part.tool.status === 'denied') toolsDenied += 1
+        recordFile(extractToolFilePath(part.tool))
+      } else if (part.kind === 'history-tools') {
+        for (const item of part.tools) {
+          toolsTotal += 1
+          const phase = classifyToolPhase(item.name)
+          if (phase === 'explore') toolsExplore += 1
+          else if (phase === 'edit') toolsEdit += 1
+          else if (phase === 'run') toolsRun += 1
+          if (item.status === 'failed') toolsFailed += 1
+          else if (item.status === 'denied') toolsDenied += 1
+          if (item.input) {
+            recordFile(
+              extractToolFilePath({
+                id: '00000000000000000000000000000000',
+                name: item.name,
+                status: item.status,
+                input: item.input,
+                output: item.output ?? ''
+              })
+            )
+          }
+        }
+      }
+    }
+  }
+
+  const hasMeasuredContext = hasAnyTokens && latestContextTokens > 0
+  const contextPercent = hasMeasuredContext ? (latestContextTokens / contextLimit) * 100 : 0
+  const totalPromptBasis = totalInputTokens + totalCacheReadTokens
+  const cacheHitPercent =
+    totalPromptBasis > 0 && totalCacheReadTokens > 0
+      ? (totalCacheReadTokens / totalPromptBasis) * 100
+      : null
+
+  const displayCostUsd = hasRecordedPositiveCost ? recordedCostUsd + estimatedCostUsd : estimatedCostUsd
+  const costIsEstimated = !hasRecordedPositiveCost && estimatedCostUsd > 0
+
+  return {
+    turnCount: turns.length,
+    userTurns,
+    contextLimit,
+    latestContextTokens,
+    hasMeasuredContext,
+    contextPercent,
+    contextTone: resolveUsageTone(contextPercent),
+    totalInputTokens,
+    totalOutputTokens,
+    totalCacheReadTokens,
+    cacheHitPercent,
+    recordedCostUsd,
+    estimatedCostUsd,
+    displayCostUsd,
+    costIsEstimated,
+    hasCostData: hasRecordedPositiveCost || estimatedCostUsd > 0,
+    lastDurationMs,
+    lastTokensPerSec,
+    totalDurationMs,
+    toolsTotal,
+    toolsExplore,
+    toolsEdit,
+    toolsRun,
+    toolsFailed,
+    toolsDenied,
+    touchedFiles
+  }
+}

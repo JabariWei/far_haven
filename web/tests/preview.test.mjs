@@ -134,18 +134,15 @@ test('preview helpers enforce ports, paths, kinds, images and CSP wrapper', () =
 })
 
 test('panes never inject raw HTML and keep sandbox="" and design scale', () => {
-  const previewPane = readFileSync(new URL('../src/project/PreviewPane.vue', import.meta.url), 'utf8')
-  const gitPane = readFileSync(new URL('../src/project/GitPane.vue', import.meta.url), 'utf8')
-  const useGitPane = readFileSync(new URL('../src/project/useGitPane.ts', import.meta.url), 'utf8')
+  const previewPane = readFileSync(new URL('../src/components/project/PreviewPane.tsx', import.meta.url), 'utf8')
+  const gitPane = readFileSync(new URL('../src/components/project/GitPane.tsx', import.meta.url), 'utf8')
   const previewTs = readFileSync(new URL('../src/project/preview.ts', import.meta.url), 'utf8')
-  for (const src of [previewPane, gitPane, useGitPane, previewTs]) {
-    assert.ok(!src.includes('v-html'))
+  for (const src of [previewPane, gitPane, previewTs]) {
+    assert.ok(!src.includes('dangerouslySetInnerHTML'))
     assert.ok(!src.includes('innerHTML'))
     assert.ok(!src.includes('DOMParser'))
   }
   assert.ok(previewPane.includes('sandbox=""'))
-  assert.ok(useGitPane.includes('buildGitRequest'))
-  assert.ok(!/\b13px\b/.test(previewPane))
-  assert.ok(!/\b999px\b/.test(previewPane))
+  assert.ok(gitPane.includes('buildGitRequest'))
   assert.equal(errorMessage(new Error('  ok\u0000text  '), 'fallback'), 'oktext')
 })

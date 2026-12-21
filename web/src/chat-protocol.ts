@@ -1,6 +1,30 @@
 export type Role = 'user' | 'assistant'
+export type ProviderId = 'claude' | 'codex' | 'antigravity' | 'opencode'
 export type ToolStatus = 'pending' | 'running' | 'success' | 'failed' | 'denied'
 export type HistoryToolStatus = 'success' | 'failed' | 'denied'
+
+export const PROVIDER_IDS: readonly ProviderId[] = ['claude', 'codex', 'antigravity', 'opencode']
+export const PROVIDER_LABELS: Record<ProviderId, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+  opencode: 'OpenCode'
+}
+
+export interface ProviderCapabilities {
+  tools: boolean
+  approval: boolean
+  thinking: boolean
+  resume: boolean
+}
+
+export interface ProviderInfo {
+  id: ProviderId
+  label: string
+  available: boolean
+  version?: string
+  capabilities: ProviderCapabilities
+}
 
 export interface ToolSnapshot {
   id: string
@@ -28,11 +52,14 @@ export interface UsageStats {
 export interface SessionItem {
   id: string
   title: string
+  provider?: ProviderId
+  model?: string
 }
 
 export type MenuCommand =
+  | { type: 'providers' }
   | { type: 'sessions' }
-  | { type: 'create'; title: string }
+  | { type: 'create'; title: string; provider?: ProviderId; model?: string }
   | { type: 'select'; id: string }
   | { type: 'rename'; id: string; title: string }
   | { type: 'delete'; id: string }
@@ -47,7 +74,8 @@ export type ErrorReason = 'unauthorized' | 'unavailable' | 'bad_request'
 
 export type ServerEvent =
   | { type: 'history'; role: Role; text: string; tools?: HistoryTool[]; thinking?: string; usage?: UsageStats }
-  | { type: 'ready'; busy: boolean }
+  | { type: 'ready'; busy: boolean; provider?: ProviderId; model?: string }
+  | { type: 'providers'; items: ProviderInfo[] }
   | { type: 'user'; text: string }
   | { type: 'delta'; text: string }
   | { type: 'thinking'; text: string }
@@ -62,16 +90,30 @@ export type ServerEvent =
 
 const TOOL_STATUSES: ReadonlySet<string> = new Set(['pending', 'running', 'success', 'failed', 'denied'])
 const HISTORY_TOOL_STATUSES: ReadonlySet<string> = new Set(['success', 'failed', 'denied'])
-const HISTORY_TOOL_NAMES: ReadonlySet<string> = new Set(['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'])
+const PROVIDER_SET: ReadonlySet<string> = new Set(PROVIDER_IDS)
+const TOOL_NAME_RE = /^[A-Za-z0-9_.:/-]{1,64}$/
+const MODEL_ID_RE = /^[A-Za-z0-9_.:/@-]{1,128}$/
 const ERROR_REASONS: ReadonlySet<string> = new Set(['unauthorized', 'unavailable', 'bad_request'])
 const TOOL_ID_RE = /^[0-9a-f]{32}$/
 const SESSION_ID_RE = /^(?:main|[0-9a-f]{32})$/
 const MAX_HISTORY_TOOLS = 32
-const MAX_HISTORY_THINKING_BYTES = 12 * 1024
+const MAX_HISTORY_THINKING_BYTES = 32 * 1024
 const MAX_HISTORY_TOOL_INPUT_BYTES = 4 * 1024
 const MAX_HISTORY_TOOL_OUTPUT_BYTES = 4 * 1024
 const MAX_SESSIONS = 24
 const usageEncoder = new TextEncoder()
+
+export function isProviderId(value: unknown): value is ProviderId {
+  return typeof value === 'string' && PROVIDER_SET.has(value)
+}
+
+export function isModelId(value: unknown): value is string {
+  return typeof value === 'string' && MODEL_ID_RE.test(value)
+}
+
+export function isToolName(value: unknown): value is string {
+  return typeof value === 'string' && TOOL_NAME_RE.test(value)
+}
 
 function parseUsage(value: unknown): UsageStats | null {
   const record = asRecord(value)
@@ -117,7 +159,7 @@ function parseHistoryTools(value: unknown): HistoryTool[] | undefined {
     if (tools.length >= MAX_HISTORY_TOOLS) break
     const record = asRecord(item)
     if (!record || !hasOnlyKeys(record, ['name', 'status', 'input', 'output'])) continue
-    if (typeof record.name !== 'string' || !HISTORY_TOOL_NAMES.has(record.name)) continue
+    if (!isToolName(record.name)) continue
     if (typeof record.status !== 'string' || !HISTORY_TOOL_STATUSES.has(record.status)) continue
     if (
       record.input !== undefined &&
@@ -152,12 +194,56 @@ function parseSessions(active: unknown, value: unknown): { active: string; items
   const seen = new Set<string>()
   for (const item of value) {
     const record = asRecord(item)
-    if (!record || !hasOnlyKeys(record, ['id', 'title'])) return null
+    if (!record || !hasOnlyKeys(record, ['id', 'title', 'provider', 'model'])) return null
     if (!isSessionId(record.id) || typeof record.title !== 'string' || seen.has(record.id)) return null
+    if (record.provider !== undefined && !isProviderId(record.provider)) return null
+    if (record.model !== undefined && !isModelId(record.model)) return null
     seen.add(record.id)
-    items.push({ id: record.id, title: record.title })
+    const entry: SessionItem = { id: record.id, title: record.title }
+    if (record.provider !== undefined) entry.provider = record.provider
+    if (record.model !== undefined) entry.model = record.model
+    items.push(entry)
   }
   return seen.has(active) ? { active, items } : null
+}
+
+function parseProviders(value: unknown): ProviderInfo[] | null {
+  if (!Array.isArray(value) || value.length > PROVIDER_IDS.length) return null
+  const items: ProviderInfo[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    const record = asRecord(item)
+    if (!record || !hasOnlyKeys(record, ['id', 'label', 'available', 'version', 'capabilities'])) return null
+    if (!isProviderId(record.id) || seen.has(record.id)) return null
+    if (typeof record.label !== 'string' || !record.label || record.label.length > 64) return null
+    if (typeof record.available !== 'boolean') return null
+    if (record.version !== undefined && (typeof record.version !== 'string' || record.version.length > 128)) return null
+    const caps = asRecord(record.capabilities)
+    if (
+      !caps ||
+      !hasOnlyKeys(caps, ['tools', 'approval', 'thinking', 'resume']) ||
+      typeof caps.tools !== 'boolean' ||
+      typeof caps.approval !== 'boolean' ||
+      typeof caps.thinking !== 'boolean' ||
+      typeof caps.resume !== 'boolean'
+    ) {
+      return null
+    }
+    seen.add(record.id)
+    items.push({
+      id: record.id,
+      label: record.label,
+      available: record.available,
+      ...(record.version !== undefined ? { version: record.version } : {}),
+      capabilities: {
+        tools: caps.tools,
+        approval: caps.approval,
+        thinking: caps.thinking,
+        resume: caps.resume
+      }
+    })
+  }
+  return items
 }
 
 function parseTool(value: unknown): ToolSnapshot | null {
@@ -213,9 +299,22 @@ export function parseServerEvent(raw: unknown): ServerEvent | null {
         ...(usage ? { usage } : {})
       }
     }
-    case 'ready':
-      if (!hasOnlyKeys(frame, ['type', 'busy']) || typeof frame.busy !== 'boolean') return null
-      return { type: 'ready', busy: frame.busy }
+    case 'ready': {
+      if (!hasOnlyKeys(frame, ['type', 'busy', 'provider', 'model']) || typeof frame.busy !== 'boolean') return null
+      if (frame.provider !== undefined && !isProviderId(frame.provider)) return null
+      if (frame.model !== undefined && !isModelId(frame.model)) return null
+      return {
+        type: 'ready',
+        busy: frame.busy,
+        ...(frame.provider !== undefined ? { provider: frame.provider } : {}),
+        ...(frame.model !== undefined ? { model: frame.model } : {})
+      }
+    }
+    case 'providers': {
+      if (!hasOnlyKeys(frame, ['type', 'items'])) return null
+      const items = parseProviders(frame.items)
+      return items ? { type: 'providers', items } : null
+    }
     case 'user':
       if (!hasOnlyKeys(frame, ['type', 'text']) || typeof frame.text !== 'string') return null
       return { type: 'user', text: frame.text }
@@ -269,14 +368,24 @@ export function parseMenuCommand(raw: unknown): MenuCommand | null {
   const command = asRecord(raw)
   if (!command || typeof command.type !== 'string') return null
   switch (command.type) {
+    case 'providers':
+      return hasOnlyKeys(command, ['type']) ? { type: 'providers' } : null
     case 'sessions':
       return hasOnlyKeys(command, ['type']) ? { type: 'sessions' } : null
     case 'reset':
       return hasOnlyKeys(command, ['type']) ? { type: 'reset' } : null
     case 'create': {
-      if (!hasOnlyKeys(command, ['type', 'title'])) return null
+      if (!hasOnlyKeys(command, ['type', 'title', 'provider', 'model'])) return null
       const title = normalizeTitle(command.title)
-      return title ? { type: 'create', title } : null
+      if (!title) return null
+      if (command.provider !== undefined && !isProviderId(command.provider)) return null
+      if (command.model !== undefined && !isModelId(command.model)) return null
+      return {
+        type: 'create',
+        title,
+        ...(command.provider !== undefined ? { provider: command.provider } : {}),
+        ...(command.model !== undefined ? { model: command.model } : {})
+      }
     }
     case 'select':
       return hasOnlyKeys(command, ['type', 'id']) && isSessionId(command.id) ? { type: 'select', id: command.id } : null
@@ -302,10 +411,21 @@ export function parseToolDecision(raw: unknown): ToolDecision | null {
 export function sendPayload(
   text: string,
   tools: boolean,
-  autoRead = false
-): { type: 'send'; text: string; tools?: true; auto_read?: true } {
-  if (!tools) return { type: 'send', text }
-  return autoRead ? { type: 'send', text, tools: true, auto_read: true } : { type: 'send', text, tools: true }
+  autoRead = false,
+  provider?: ProviderId,
+  model?: string
+): { type: 'send'; text: string; tools?: true; auto_read?: true; provider?: ProviderId; model?: string } {
+  const out: { type: 'send'; text: string; tools?: true; auto_read?: true; provider?: ProviderId; model?: string } = {
+    type: 'send',
+    text
+  }
+  if (tools) {
+    out.tools = true
+    if (autoRead) out.auto_read = true
+  }
+  if (provider && isProviderId(provider)) out.provider = provider
+  if (model && isModelId(model)) out.model = model
+  return out
 }
 
 export function decisionPayload(id: string, allow: boolean): { type: 'decision'; id: string; allow: boolean } {

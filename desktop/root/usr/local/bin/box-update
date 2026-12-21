@@ -1,5 +1,5 @@
 #!/bin/bash
-# 一键升级 Claude 全家桶：Claude Desktop、Claude Code CLI、Chrome 及 Claude 浏览器插件策略、Claude Duet
+# 一键升级 Claude Desktop、Chrome 及插件策略、以及 4 个 AI CLI（claude、codex、opencode、agy）
 # 只在用户主动触发时运行：桌面上的 "Update Claude" 图标、宿主机的 update 脚本，或在终端运行 box-update（--quiet 不输出过程）。
 set -uo pipefail
 if [ "$(id -u)" != 0 ]; then exec sudo -E "$0" "$@"; fi

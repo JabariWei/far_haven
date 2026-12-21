@@ -662,3 +662,211 @@ esac
     assert_eq!(tools[1]["name"], "Bash");
     assert_eq!(tools[1]["status"], "success");
 }
+
+fn write_exec_script(path: &Path, body: &str) {
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn chat_agent_probes_all_four_providers_and_runs_codex_opencode_antigravity() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // 1. Mock claude (only responds to --version in this test)
+    write_exec_script(
+        &root.join("claude"),
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'claude 2.1.0'; exit 0; fi\nexit 1\n",
+    );
+
+    // 2. Mock codex
+    let codex_args = root.join("codex.args");
+    write_exec_script(
+        &root.join("codex"),
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo 'codex 0.42.0'; exit 0; fi
+printf '%s\n' "$*" >> "{}"
+cat >/dev/null
+printf '%s\n' '{{"type":"thread.started","thread_id":"codex-thread-1"}}'
+printf '%s\n' '{{"type":"item.completed","item":{{"id":"r1","type":"reasoning","text":"checking codex"}}}}'
+printf '%s\n' '{{"type":"item.completed","item":{{"id":"c1","type":"command_execution","command":"echo hi","aggregated_output":"hi","exit_code":0,"status":"completed"}}}}'
+printf '%s\n' '{{"type":"item.completed","item":{{"id":"m1","type":"agent_message","text":"Codex reply ok."}}}}'
+printf '%s\n' '{{"type":"turn.completed","usage":{{"input_tokens":80,"cached_input_tokens":10,"output_tokens":20}}}}'
+"#,
+            codex_args.display()
+        ),
+    );
+
+    // 3. Mock opencode
+    let opencode_args = root.join("opencode.args");
+    write_exec_script(
+        &root.join("opencode"),
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo 'opencode 2.6.0'; exit 0; fi
+printf '%s\n' "$*" >> "{}"
+printf '%s\n' '{{"type":"step_start","sessionID":"oc-ses-1","part":{{"id":"p0","type":"step-start"}}}}'
+printf '%s\n' '{{"type":"tool_use","sessionID":"oc-ses-1","part":{{"id":"p1","callID":"call-1","tool":"read","state":{{"status":"completed","input":{{"filePath":"README.md"}},"output":"readme"}}}}}}'
+printf '%s\n' '{{"type":"text","sessionID":"oc-ses-1","part":{{"id":"p2","type":"text","text":"OpenCode reply ok."}}}}'
+printf '%s\n' '{{"type":"step_finish","sessionID":"oc-ses-1","part":{{"id":"p3","type":"step-finish","cost":0.01,"tokens":{{"input":60,"output":15,"cache":{{"read":5}}}}}}}}'
+"#,
+            opencode_args.display()
+        ),
+    );
+
+    // 4. Mock agy (Antigravity CLI)
+    let agy_args = root.join("agy.args");
+    write_exec_script(
+        &root.join("agy"),
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo 'agy 1.2.3'; exit 0; fi
+printf '%s\n' "$*" >> "{}"
+printf '%s\n' '{{"event":"init","session_id":"agy-conv-1"}}'
+printf '%s\n' '{{"event":"step_update","type":"thought","content":"thinking in agy"}}'
+printf '%s\n' '{{"event":"step_update","type":"tool_call","tool_id":"t1","tool_name":"read_file","args":{{"path":"src/main.rs"}}}}'
+printf '%s\n' '{{"event":"step_update","type":"tool_result","tool_id":"t1","status":"success","output":"fn main() {{}}"}}'
+printf '%s\n' '{{"event":"step_update","type":"text","content":"Antigravity reply ok."}}'
+printf '%s\n' '{{"event":"result","status":"SUCCESS","usage":{{"input_tokens":40,"output_tokens":12,"cache_read_tokens":8}}}}'
+"#,
+            agy_args.display()
+        ),
+    );
+
+    let mut child = Command::new(agent_bin())
+        .arg("chat")
+        .env("FARHAVEN_CHAT_ROOT", root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+
+    let read_ev = |r: &mut BufReader<_>| -> Value {
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+
+    // First frame must still be `ready`.
+    assert_eq!(read_ev(&mut reader)["type"], "ready");
+
+    // Request providers probe.
+    writeln!(stdin, "{}", json!({"type": "providers"})).unwrap();
+    stdin.flush().unwrap();
+    let prov = read_ev(&mut reader);
+    assert_eq!(prov["type"], "providers");
+    let items = prov["items"].as_array().unwrap();
+    assert_eq!(items.len(), 4);
+    for expected_id in ["claude", "codex", "antigravity", "opencode"] {
+        let found = items
+            .iter()
+            .find(|p| p["id"] == expected_id)
+            .expect("provider present");
+        assert_eq!(found["available"], true, "{found}");
+        assert!(found["version"].as_str().is_some_and(|v| !v.is_empty()));
+    }
+
+    let run_turn = |stdin: &mut std::process::ChildStdin, reader: &mut BufReader<_>, text: &str, provider: &str| -> (String, String, Vec<Value>, Option<Value>) {
+        writeln!(
+            stdin,
+            "{}",
+            json!({"type": "send", "text": text, "tools": true, "provider": provider})
+        )
+        .unwrap();
+        stdin.flush().unwrap();
+        let mut got_text = String::new();
+        let mut got_thinking = String::new();
+        let mut tools = Vec::new();
+        let usage;
+        loop {
+            let ev = read_ev(reader);
+            match ev["type"].as_str().unwrap_or("") {
+                "delta" => got_text.push_str(ev["text"].as_str().unwrap_or("")),
+                "thinking" => got_thinking.push_str(ev["text"].as_str().unwrap_or("")),
+                "tool" => tools.push(ev),
+                "done" => {
+                    usage = ev.get("usage").cloned();
+                    break;
+                }
+                "error" => panic!("{provider} unexpected error: {ev}"),
+                _ => {}
+            }
+        }
+        (got_text, got_thinking, tools, usage)
+    };
+
+    // Create dedicated session for Codex and run two turns to verify `exec resume`.
+    writeln!(stdin, "{}", json!({"type": "create", "title": "Codex", "provider": "codex"})).unwrap();
+    stdin.flush().unwrap();
+    let mut codex_sid = String::new();
+    loop {
+        let ev = read_ev(&mut reader);
+        if ev["type"] == "selected" {
+            codex_sid = ev["id"].as_str().unwrap().to_string();
+        } else if ev["type"] == "ready" {
+            break;
+        }
+    }
+    assert!(!codex_sid.is_empty());
+    let (txt, think, tools, usage) = run_turn(&mut stdin, &mut reader, "codex step 1", "codex");
+    assert_eq!(txt, "Codex reply ok.");
+    assert!(think.contains("checking codex"));
+    assert!(tools.iter().any(|t| t["name"] == "Bash" && t["status"] == "success"));
+    assert_eq!(usage.unwrap()["input_tokens"], 80);
+
+    let _ = run_turn(&mut stdin, &mut reader, "codex step 2", "codex");
+    let cargs = std::fs::read_to_string(&codex_args).unwrap();
+    assert!(cargs.contains("exec resume codex-thread-1"), "{cargs}");
+
+    // Create OpenCode session and verify `--session` resume.
+    writeln!(stdin, "{}", json!({"type": "create", "title": "OpenCode", "provider": "opencode"})).unwrap();
+    stdin.flush().unwrap();
+    loop {
+        if read_ev(&mut reader)["type"] == "ready" {
+            break;
+        }
+    }
+    let (txt, _, tools, usage) = run_turn(&mut stdin, &mut reader, "oc step 1", "opencode");
+    assert_eq!(txt, "OpenCode reply ok.");
+    assert!(tools.iter().any(|t| t["name"] == "Read" && t["status"] == "success"));
+    assert_eq!(usage.unwrap()["output_tokens"], 15);
+    let _ = run_turn(&mut stdin, &mut reader, "oc step 2", "opencode");
+    let oargs = std::fs::read_to_string(&opencode_args).unwrap();
+    assert!(oargs.contains("--session oc-ses-1"), "{oargs}");
+
+    // Create Antigravity session and verify `--conversation` resume.
+    writeln!(stdin, "{}", json!({"type": "create", "title": "AGY", "provider": "antigravity"})).unwrap();
+    stdin.flush().unwrap();
+    loop {
+        if read_ev(&mut reader)["type"] == "ready" {
+            break;
+        }
+    }
+    let (txt, think, tools, usage) = run_turn(&mut stdin, &mut reader, "agy step 1", "antigravity");
+    assert_eq!(txt, "Antigravity reply ok.");
+    assert!(think.contains("thinking in agy"));
+    assert!(tools.iter().any(|t| t["name"] == "Read" && t["status"] == "success"));
+    assert_eq!(usage.unwrap()["cache_read_tokens"], 8);
+    let _ = run_turn(&mut stdin, &mut reader, "agy step 2", "antigravity");
+    let aargs = std::fs::read_to_string(&agy_args).unwrap();
+    assert!(aargs.contains("--conversation agy-conv-1"), "{aargs}");
+
+    // Verify switching back to Codex preserves its provider metadata.
+    writeln!(stdin, "{}", json!({"type": "select", "id": codex_sid})).unwrap();
+    stdin.flush().unwrap();
+    let ready_ev;
+    loop {
+        let ev = read_ev(&mut reader);
+        if ev["type"] == "ready" {
+            ready_ev = ev;
+            break;
+        }
+    }
+    assert_eq!(ready_ev["provider"], "codex");
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}

@@ -4,7 +4,9 @@ pub mod terminal;
 pub mod ws;
 
 use crate::{
-    Api, App, compose,
+    Api, App,
+    auth::AuthStore,
+    compose,
     instance::{self, Instance, NewInstance},
 };
 use axum::{
@@ -24,11 +26,10 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use subtle::ConstantTimeEq;
 use tower_http::services::ServeDir;
 
 pub struct Server {
-    key: String,
+    auth: AuthStore,
     sessions: Mutex<HashMap<String, Instant>>,
     writer: Arc<tokio::sync::Mutex<()>>,
     jobs: Mutex<HashMap<String, &'static str>>,
@@ -55,15 +56,7 @@ pub fn token() -> String {
     )
 }
 
-#[derive(Deserialize)]
-struct Login {
-    key: String,
-}
-
-async fn login(State(app): State<App>, Json(input): Json<Login>) -> Api<Json<Value>> {
-    if !bool::from(app.key.as_bytes().ct_eq(input.key.as_bytes())) {
-        return Err((StatusCode::UNAUTHORIZED, "管理员密钥不正确"));
-    }
+fn issue_session(app: &Server) -> String {
     let id = token();
     let mut sessions = app.sessions.lock().unwrap();
     sessions.retain(|_, expiry| *expiry > Instant::now());
@@ -77,7 +70,42 @@ async fn login(State(app): State<App>, Json(input): Json<Login>) -> Api<Json<Val
         sessions.remove(&oldest);
     }
     sessions.insert(id.clone(), Instant::now() + Duration::from_secs(12 * 3600));
-    Ok(Json(json!({"session": id})))
+    id
+}
+
+#[derive(Deserialize)]
+struct Login {
+    #[serde(alias = "key")]
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct SetupPassword {
+    password: String,
+}
+
+async fn auth_status(State(app): State<App>) -> Json<Value> {
+    Json(json!({ "initialized": app.auth.is_initialized() }))
+}
+
+async fn auth_setup(
+    State(app): State<App>,
+    Json(input): Json<SetupPassword>,
+) -> Api<(StatusCode, Json<Value>)> {
+    app.auth.setup_password(&input.password)?;
+    let id = issue_session(&app);
+    Ok((StatusCode::CREATED, Json(json!({ "session": id }))))
+}
+
+async fn login(State(app): State<App>, Json(input): Json<Login>) -> Api<Json<Value>> {
+    if let Err(err) = app.auth.verify(&input.password) {
+        if err.0 == StatusCode::UNAUTHORIZED {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        return Err(err);
+    }
+    let id = issue_session(&app);
+    Ok(Json(json!({ "session": id })))
 }
 
 pub fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -230,9 +258,9 @@ async fn logs(Path(name): Path<String>) -> Api<String> {
         .map_err(conflict)
 }
 
-pub fn router(key: String) -> Router {
+pub fn router(auth: AuthStore) -> Router {
     let app = Arc::new(Server {
-        key,
+        auth,
         sessions: Mutex::default(),
         writer: Arc::default(),
         jobs: Mutex::default(),
@@ -250,6 +278,8 @@ pub fn router(key: String) -> Router {
         )
         .route("/api/instances/{name}/{op}", post(action))
         .route_layer(middleware::from_fn_with_state(app.clone(), authorize))
+        .route("/api/auth/status", get(auth_status))
+        .route("/api/auth/setup", post(auth_setup))
         .route("/api/login", post(login))
         .route("/api/instances/{name}/terminal", get(terminal::ws_handler))
         .route("/api/instances/{name}/chat", get(chat::ws_handler))

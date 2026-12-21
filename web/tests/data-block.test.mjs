@@ -247,3 +247,127 @@ test('rejects non-string input safely', () => {
   assert.match(result.error, /源码必须是字符串/)
 })
 
+test('parses extended Stage 3D layout and info components', () => {
+  const root = ok(`
+    root = Stack([row, tabs, details, callout, kv, steps, statRich, tbl])
+    row = Row([Stat("QPS", 120), Stat("P99", "42ms")])
+    tabs = Tabs([Tab("概览", [Text("OK")]), Tab("详情", [Badge("完成", "success")])])
+    details = Details("展开日志", [Text("一切正常")])
+    callout = Callout("请注意变更窗口", "warning", "发布提醒")
+    kv = KeyValue([{label: "版本", value: "v2.4"}, {label: "节点数", value: 8}])
+    steps = Steps([{title: "构建", status: "done", duration: "12s"}, {title: "部署", description: "灰度中", status: "active"}], "row")
+    statRich = Stat("吞吐量", "1.8k/s", "+12.4%", "success", [10, 12, 11, 15, 18])
+    tbl = Table(["服务", "趋势"], [["gateway", [4, 6, 5, 8]]])
+  `)
+  assert.equal(root.children[0].type, 'Row')
+  assert.equal(root.children[0].children.length, 2)
+  assert.deepEqual(root.children[1], {
+    type: 'Tabs',
+    tabs: [
+      { type: 'Tab', label: '概览', children: [{ type: 'Text', text: 'OK' }] },
+      { type: 'Tab', label: '详情', children: [{ type: 'Badge', text: '完成', tone: 'success' }] },
+    ],
+  })
+  assert.deepEqual(root.children[2], {
+    type: 'Details',
+    title: '展开日志',
+    children: [{ type: 'Text', text: '一切正常' }],
+  })
+  assert.deepEqual(root.children[3], {
+    type: 'Callout',
+    text: '请注意变更窗口',
+    tone: 'warning',
+    title: '发布提醒',
+  })
+  assert.deepEqual(root.children[4], {
+    type: 'KeyValue',
+    items: [
+      { label: '版本', value: 'v2.4' },
+      { label: '节点数', value: 8 },
+    ],
+  })
+  assert.deepEqual(root.children[5], {
+    type: 'Steps',
+    direction: 'row',
+    items: [
+      { title: '构建', status: 'done', duration: '12s' },
+      { title: '部署', description: '灰度中', status: 'active' },
+    ],
+  })
+  assert.deepEqual(root.children[6], {
+    type: 'Stat',
+    label: '吞吐量',
+    value: '1.8k/s',
+    delta: '+12.4%',
+    tone: 'success',
+    history: [10, 12, 11, 15, 18],
+  })
+  assert.deepEqual(root.children[7], {
+    type: 'Table',
+    columns: ['服务', '趋势'],
+    rows: [['gateway', [4, 6, 5, 8]]],
+  })
+
+  rejects('root = Stack([Tab("孤立", [])])', /Tab 只能嵌套在 Tabs/)
+  rejects('root = Stack([Tabs([Text("bad")])])', /必须是 Tab/)
+  rejects('root = Stack([Steps([{title: "x", status: "unknown"}])])', /不支持的 Steps 状态/)
+  rejects('root = Stack([Steps([{title: "x"}], "diagonal")])', /不支持的 Steps 方向/)
+  rejects('root = Stack([KeyValue([{label: "a", value: 1, extra: 2}])])', /不支持字段/)
+})
+
+test('parses extended Stage 3D chart components', () => {
+  const root = ok(`
+    root = Stack([donut, line, heat, wf, gantt])
+    donut = BarChart(["成功", "跳过", "失败"], [Series("占比", [82, 12, 6])], "%", true)
+    line = LineChart(["10:00", "10:05", "10:10"], [Series("延迟", [21, null, 18])], "ms")
+    heat = Heatmap(["Mon", "Tue"], [Series("API", [1, 3]), Series("DB", [2, -1])], "分")
+    wf = Waterfall("期初", 100, [{label: "新增", delta: 35}, {label: "流失", delta: -12}], "期末", "单")
+    gantt = Gantt([{label: "方案设计", start: 0, end: 2}, {label: "开发联调", start: 1.5, end: 5}], "天")
+  `)
+  assert.deepEqual(root.children[0], {
+    type: 'BarChart',
+    labels: ['成功', '跳过', '失败'],
+    series: [{ name: '占比', values: [82, 12, 6] }],
+    unit: '%',
+    whole: true,
+  })
+  assert.deepEqual(root.children[1], {
+    type: 'LineChart',
+    labels: ['10:00', '10:05', '10:10'],
+    series: [{ name: '延迟', values: [21, null, 18] }],
+    unit: 'ms',
+  })
+  assert.deepEqual(root.children[2], {
+    type: 'Heatmap',
+    labels: ['Mon', 'Tue'],
+    series: [
+      { name: 'API', values: [1, 3] },
+      { name: 'DB', values: [2, -1] },
+    ],
+    unit: '分',
+  })
+  assert.deepEqual(root.children[3], {
+    type: 'Waterfall',
+    startLabel: '期初',
+    start: 100,
+    changes: [
+      { label: '新增', delta: 35 },
+      { label: '流失', delta: -12 },
+    ],
+    endLabel: '期末',
+    unit: '单',
+  })
+  assert.deepEqual(root.children[4], {
+    type: 'Gantt',
+    tasks: [
+      { label: '方案设计', start: 0, end: 2 },
+      { label: '开发联调', start: 1.5, end: 5 },
+    ],
+    unit: '天',
+  })
+
+  rejects('root = Stack([BarChart(["a"], [Series("s", [null])])])', /不支持的参数值/)
+  rejects('root = Stack([Gantt([{label: "bad", start: 5, end: 2}])])', /end 不能小于 start/)
+  rejects('root = Stack([Waterfall("a", 0, [], "b")])', /数量需在/)
+})
+

@@ -20,7 +20,7 @@ export const PREVIEW_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
 
 export const MAX_PREVIEW_TEXT = 2 * 1024 * 1024
-export const MAX_PREVIEW_IMAGE_DATA_URI = 12 * 1024 * 1024
+export const MAX_PREVIEW_IMAGE_DATA_URI = 24 * 1024 * 1024
 
 /** Source view is only offered for non-image file previews (never for binaries). */
 export function canReturnToSource(source: 'file' | 'http', kind: PreviewKind | null): boolean {
@@ -98,7 +98,9 @@ const FILE_KINDS: Record<string, PreviewKind> = {
   png: 'image',
   jpg: 'image',
   jpeg: 'image',
-  webp: 'image'
+  webp: 'image',
+  gif: 'image',
+  avif: 'image'
 }
 
 export function previewFileKind(path: string): PreviewKind | null {
@@ -111,9 +113,9 @@ export function previewFileKind(path: string): PreviewKind | null {
   return Object.hasOwn(FILE_KINDS, ext) ? FILE_KINDS[ext] : null
 }
 
-const IMAGE_DATA_URI_RE = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/
+const IMAGE_DATA_URI_RE = /^data:image\/(png|jpeg|webp|gif|avif);base64,([A-Za-z0-9+/]+={0,2})$/
 
-/** Strictly accepts only base64 png/jpeg/webp data URIs. */
+/** Strictly accepts only base64 png/jpeg/webp/gif/avif data URIs. */
 export function isAllowedPreviewImage(content: unknown): content is string {
   if (typeof content !== 'string' || content.length > MAX_PREVIEW_IMAGE_DATA_URI) return false
   const match = IMAGE_DATA_URI_RE.exec(content)

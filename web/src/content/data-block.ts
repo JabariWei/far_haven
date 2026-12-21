@@ -1,12 +1,32 @@
 export type Tone = 'success' | 'warning' | 'error' | 'info' | 'neutral'
+export type StepStatus = 'done' | 'active' | 'pending' | 'error' | 'skipped'
 export type Scalar = string | number
+export type TableCell = Scalar | number[]
 
 export interface StackNode {
   type: 'Stack'
   children: UiNode[]
 }
+export interface RowNode {
+  type: 'Row'
+  children: UiNode[]
+}
 export interface CardNode {
   type: 'Card'
+  title: string
+  children: UiNode[]
+}
+export interface TabNode {
+  type: 'Tab'
+  label: string
+  children: UiNode[]
+}
+export interface TabsNode {
+  type: 'Tabs'
+  tabs: TabNode[]
+}
+export interface DetailsNode {
+  type: 'Details'
   title: string
   children: UiNode[]
 }
@@ -19,10 +39,27 @@ export interface BadgeNode {
   text: string
   tone: Tone
 }
+export interface CalloutNode {
+  type: 'Callout'
+  text: string
+  tone: Tone
+  title?: string
+}
+export interface KeyValueItem {
+  label: string
+  value: Scalar
+}
+export interface KeyValueNode {
+  type: 'KeyValue'
+  items: KeyValueItem[]
+}
 export interface StatNode {
   type: 'Stat'
   label: string
   value: Scalar
+  delta?: string
+  tone?: Tone
+  history?: number[]
 }
 export interface ProgressNode {
   type: 'Progress'
@@ -33,27 +70,88 @@ export interface ProgressNode {
 export interface TableNode {
   type: 'Table'
   columns: string[]
-  rows: Scalar[][]
+  rows: TableCell[][]
+}
+export interface StepItem {
+  title: string
+  description?: string
+  status?: StepStatus
+  duration?: string
+}
+export interface StepsNode {
+  type: 'Steps'
+  items: StepItem[]
+  direction: 'column' | 'row'
 }
 export interface SeriesData {
   name: string
   values: number[]
+}
+export interface NullableSeriesData {
+  name: string
+  values: Array<number | null>
 }
 export interface BarChartNode {
   type: 'BarChart'
   labels: string[]
   series: SeriesData[]
   unit?: string
+  whole?: boolean
 }
+export interface LineChartNode {
+  type: 'LineChart'
+  labels: string[]
+  series: NullableSeriesData[]
+  unit?: string
+}
+export interface HeatmapNode {
+  type: 'Heatmap'
+  labels: string[]
+  series: SeriesData[]
+  unit?: string
+}
+export interface WaterfallChange {
+  label: string
+  delta: number
+}
+export interface WaterfallNode {
+  type: 'Waterfall'
+  startLabel: string
+  start: number
+  changes: WaterfallChange[]
+  endLabel: string
+  unit?: string
+}
+export interface GanttTask {
+  label: string
+  start: number
+  end: number
+}
+export interface GanttNode {
+  type: 'Gantt'
+  tasks: GanttTask[]
+  unit?: string
+}
+
 export type UiNode =
   | StackNode
+  | RowNode
   | CardNode
+  | TabsNode
+  | DetailsNode
   | TextNode
   | BadgeNode
+  | CalloutNode
+  | KeyValueNode
   | StatNode
   | ProgressNode
   | TableNode
+  | StepsNode
   | BarChartNode
+  | LineChartNode
+  | HeatmapNode
+  | WaterfallNode
+  | GanttNode
 
 export const LIMITS = {
   sourceLength: 20000,
@@ -70,6 +168,7 @@ export const LIMITS = {
   tableRows: 40,
   chartLabels: 16,
   chartSeries: 4,
+  heatmapSeries: 12,
   numberAbs: 1e12,
 } as const
 
@@ -78,17 +177,39 @@ export type ParseResult = { ok: true; node: StackNode } | { ok: false; error: st
 type RawExpr =
   | { k: 'str'; v: string }
   | { k: 'num'; v: number }
+  | { k: 'bool'; v: boolean }
+  | { k: 'null' }
   | { k: 'ref'; name: string }
   | { k: 'arr'; items: RawExpr[] }
+  | { k: 'obj'; entries: Array<[string, RawExpr]> }
   | { k: 'call'; name: string; args: RawExpr[] }
 type RawCall = Extract<RawExpr, { k: 'call' }>
 
 const TONES: ReadonlySet<string> = new Set(['success', 'warning', 'error', 'info', 'neutral'])
+const STEP_STATUSES: ReadonlySet<string> = new Set(['done', 'active', 'pending', 'error', 'skipped'])
+const STEP_DIRECTIONS: ReadonlySet<string> = new Set(['column', 'row'])
 const COMPONENTS: ReadonlySet<string> = new Set([
-  'Stack', 'Card', 'Text', 'Badge', 'Stat', 'Progress', 'Table', 'BarChart',
+  'Stack',
+  'Row',
+  'Card',
+  'Tabs',
+  'Details',
+  'Text',
+  'Badge',
+  'Callout',
+  'KeyValue',
+  'Stat',
+  'Progress',
+  'Table',
+  'Steps',
+  'BarChart',
+  'LineChart',
+  'Heatmap',
+  'Waterfall',
+  'Gantt',
 ])
-const RESERVED_NAMES: ReadonlySet<string> = new Set([...COMPONENTS, 'Series'])
-const RESERVED_VALUES: ReadonlySet<string> = new Set(['true', 'false', 'null', 'undefined', 'NaN', 'Infinity'])
+const RESERVED_NAMES: ReadonlySet<string> = new Set([...COMPONENTS, 'Series', 'Tab'])
+const RESERVED_VALUES: ReadonlySet<string> = new Set(['undefined', 'NaN', 'Infinity'])
 // 额外 DOM 元素预算：表格每个单元格（含表头）计 1，柱状图每柱约 4 个节点、每组 4 个组开销、图例每系列 2 个。
 const TABLE_CELL_WEIGHT = 1
 const CHART_BAR_WEIGHT = 4
@@ -140,7 +261,7 @@ class ExprParser {
     if (c === '"') return this.parseString()
     if (c === '-' || (c >= '0' && c <= '9')) return this.parseNumber()
     if (c === '[') return this.parseArray()
-    if (c === '{') fail('不支持对象参数')
+    if (c === '{') return this.parseObject()
     if (/[A-Za-z_]/.test(c)) return this.parseIdentifier()
     return fail(`不支持的字符: ${c}`)
   }
@@ -150,7 +271,7 @@ class ExprParser {
     if (this.i !== this.s.length) fail('定义末尾存在多余内容')
   }
 
-  private parseString(): RawExpr {
+  private parseString(): Extract<RawExpr, { k: 'str' }> {
     const start = this.i
     this.i += 1
     let escaped = false
@@ -221,6 +342,56 @@ class ExprParser {
     return { k: 'arr', items }
   }
 
+  private parseObject(): RawExpr {
+    this.i += 1
+    this.enter()
+    const entries: Array<[string, RawExpr]> = []
+    const seen = new Set<string>()
+    this.ws()
+    if (this.peek() === '}') {
+      this.i += 1
+      this.leave()
+      return { k: 'obj', entries }
+    }
+    while (true) {
+      this.ws()
+      const c = this.peek()
+      let key: string
+      if (c === '"') {
+        key = this.parseString().v
+      } else if (c !== undefined && /[A-Za-z_]/.test(c)) {
+        const m = IDENTIFIER_RE.exec(this.s.slice(this.i))
+        if (!m) fail('对象键格式无效')
+        key = m[0]
+        this.i += key.length
+        if (key.length > LIMITS.nameLength) fail(`标识符超过长度上限 (${LIMITS.nameLength})`)
+      } else {
+        fail('对象键必须是标识符或字符串')
+      }
+      if (seen.has(key)) fail(`对象键重复: ${key}`)
+      seen.add(key)
+      this.ws()
+      if (this.peek() !== ':') fail('对象键值之间缺少冒号')
+      this.i += 1
+      const value = this.parseExpr()
+      entries.push([key, value])
+      if (entries.length > LIMITS.arrayItems) fail(`对象字段超过上限 (${LIMITS.arrayItems})`)
+      this.ws()
+      const next = this.peek()
+      if (next === ',') {
+        this.i += 1
+        continue
+      }
+      if (next === '}') {
+        this.i += 1
+        break
+      }
+      fail('缺少逗号或右花括号')
+    }
+    this.leave()
+    return { k: 'obj', entries }
+  }
+
   private parseIdentifier(): RawExpr {
     const m = IDENTIFIER_RE.exec(this.s.slice(this.i))
     if (!m) fail('标识符格式无效')
@@ -229,6 +400,9 @@ class ExprParser {
     if (name.length > LIMITS.nameLength) fail(`标识符超过长度上限 (${LIMITS.nameLength})`)
     this.ws()
     if (this.peek() === '(') return this.parseCall(name)
+    if (name === 'true') return { k: 'bool', v: true }
+    if (name === 'false') return { k: 'bool', v: false }
+    if (name === 'null') return { k: 'null' }
     if (RESERVED_VALUES.has(name)) fail(`不支持的参数值: ${name}`)
     return { k: 'ref', name }
   }
@@ -266,6 +440,13 @@ class ExprParser {
 interface NodeBudget {
   nodes: number
   elements: number
+}
+
+function rejectDisallowedValue(raw: RawExpr | undefined): void {
+  if (!raw) return
+  if (raw.k === 'obj') fail('不支持对象参数')
+  if (raw.k === 'bool') fail(`不支持的参数值: ${String(raw.v)}`)
+  if (raw.k === 'null') fail('不支持的参数值: null')
 }
 
 function parseOrThrow(source: string): StackNode {
@@ -328,17 +509,127 @@ function parseOrThrow(source: string): StackNode {
   function resolveChildren(
     raw: RawExpr, label: string, stack: string[], depth: number, budget: NodeBudget,
   ): UiNode[] {
+    rejectDisallowedValue(raw)
     if (raw.k !== 'arr') fail(`${label}必须是数组`)
     if (raw.items.length > LIMITS.children) fail(`子节点数量超过上限 (${LIMITS.children})`)
     return raw.items.map((item) => {
+      rejectDisallowedValue(item)
       if (item.k === 'ref') return resolveRef(item.name, stack, depth, budget)
       if (item.k === 'call') return resolveCall(item, stack, depth, budget)
       return fail('子节点只能是组件或命名引用')
     })
   }
 
+  const str = (raw: RawExpr | undefined, label: string): string => {
+    rejectDisallowedValue(raw)
+    if (raw?.k !== 'str') fail(`${label}必须是字符串`)
+    return raw.v
+  }
+  const num = (raw: RawExpr | undefined, label: string): number => {
+    rejectDisallowedValue(raw)
+    if (raw?.k !== 'num') fail(`${label}必须是有限数字`)
+    return raw.v
+  }
+  const nullableNum = (raw: RawExpr | undefined, label: string): number | null => {
+    if (raw?.k === 'null') return null
+    rejectDisallowedValue(raw)
+    if (raw?.k !== 'num') fail(`${label}必须是有限数字或 null`)
+    return raw.v
+  }
+  const bool = (raw: RawExpr | undefined, label: string): boolean => {
+    if (raw?.k === 'obj') fail('不支持对象参数')
+    if (raw?.k === 'null') fail('不支持的参数值: null')
+    if (raw?.k !== 'bool') fail(`${label}必须是布尔值`)
+    return raw.v
+  }
+  const scalar = (raw: RawExpr | undefined, label: string): Scalar => {
+    rejectDisallowedValue(raw)
+    if (raw?.k !== 'str' && raw?.k !== 'num') fail(`${label}必须是字符串或有限数字`)
+    return raw.v
+  }
+  const array = (raw: RawExpr | undefined, label: string): RawExpr[] => {
+    rejectDisallowedValue(raw)
+    if (raw?.k !== 'arr') fail(`${label}必须是数组`)
+    return raw.items
+  }
+  const stringList = (raw: RawExpr | undefined, label: string, min: number, max: number): string[] => {
+    const items = array(raw, label)
+    if (items.length < min || items.length > max) fail(`${label}数量需在 ${min}..${max}`)
+    return items.map((item, i) => str(item, `${label}第 ${i + 1} 项`))
+  }
+  const numberList = (raw: RawExpr | undefined, label: string, min: number, max: number): number[] => {
+    const items = array(raw, label)
+    if (items.length < min || items.length > max) fail(`${label}数量需在 ${min}..${max}`)
+    return items.map((item, i) => num(item, `${label}第 ${i + 1} 项`))
+  }
+  const objFields = (
+    raw: RawExpr | undefined, label: string, allowed: ReadonlySet<string>,
+  ): Map<string, RawExpr> => {
+    if (raw?.k !== 'obj') fail(`${label}必须是对象`)
+    const map = new Map<string, RawExpr>()
+    for (const [k, v] of raw.entries) {
+      if (!allowed.has(k)) fail(`${label}不支持字段: ${k}`)
+      map.set(k, v)
+    }
+    return map
+  }
+
+  function resolveSeries(
+    rawSeries: RawExpr,
+    labelsLength: number,
+    chartName: string,
+    maxSeries: number,
+    allowNegative: boolean,
+  ): SeriesData[] {
+    const items = array(rawSeries, `${chartName} 系列`)
+    if (items.length < 1 || items.length > maxSeries) {
+      fail(`${chartName} 系列数量需在 1..${maxSeries}`)
+    }
+    return items.map((item, seriesIndex) => {
+      if (item.k !== 'call' || item.name !== 'Series') fail(`${chartName} 的系列必须是 Series(...)`)
+      if (item.args.length !== 2) fail('Series 参数数量不正确')
+      const name = str(item.args[0], `Series 第 ${seriesIndex + 1} 项名称`)
+      const rawValues = array(item.args[1], `Series 第 ${seriesIndex + 1} 项数值`)
+      if (rawValues.length !== labelsLength) {
+        fail(`${chartName} 第 ${seriesIndex + 1} 个系列数值数量与标签不一致`)
+      }
+      const values = rawValues.map((rawValue, valueIndex) => {
+        const value = num(rawValue, `${chartName} 第 ${seriesIndex + 1} 个系列第 ${valueIndex + 1} 个数值`)
+        if (!allowNegative && value < 0) fail(`${chartName} 数值不能为负`)
+        return value
+      })
+      return { name, values }
+    })
+  }
+
+  function resolveNullableSeries(
+    rawSeries: RawExpr,
+    labelsLength: number,
+    chartName: string,
+    maxSeries: number,
+  ): NullableSeriesData[] {
+    const items = array(rawSeries, `${chartName} 系列`)
+    if (items.length < 1 || items.length > maxSeries) {
+      fail(`${chartName} 系列数量需在 1..${maxSeries}`)
+    }
+    return items.map((item, seriesIndex) => {
+      if (item.k !== 'call' || item.name !== 'Series') fail(`${chartName} 的系列必须是 Series(...)`)
+      if (item.args.length !== 2) fail('Series 参数数量不正确')
+      const name = str(item.args[0], `Series 第 ${seriesIndex + 1} 项名称`)
+      const rawValues = array(item.args[1], `Series 第 ${seriesIndex + 1} 项数值`)
+      if (rawValues.length !== labelsLength) {
+        fail(`${chartName} 第 ${seriesIndex + 1} 个系列数值数量与标签不一致`)
+      }
+      const values = rawValues.map((rawValue, valueIndex) =>
+        nullableNum(rawValue, `${chartName} 第 ${seriesIndex + 1} 个系列第 ${valueIndex + 1} 个数值`),
+      )
+      return { name, values }
+    })
+  }
+
   function resolveCall(call: RawCall, stack: string[], depth: number, budget: NodeBudget): UiNode {
-    if (call.name === 'Series') fail('Series 只能嵌套在 BarChart 中')
+    if (call.name === 'Series') fail('Series 只能嵌套在 BarChart / LineChart / Heatmap 中')
+    if (call.name === 'Tab') fail('Tab 只能嵌套在 Tabs 中')
     if (!COMPONENTS.has(call.name)) fail(`不支持的组件: ${call.name}`)
     if (budget.nodes >= LIMITS.expandedNodes) {
       fail(`节点展开数量超过上限 (${LIMITS.expandedNodes})，可能存在指数引用`)
@@ -348,32 +639,15 @@ function parseOrThrow(source: string): StackNode {
     const count = (min: number, max: number): void => {
       if (args.length < min || args.length > max) fail(`${call.name} 参数数量不正确`)
     }
-    const str = (raw: RawExpr | undefined, label: string): string => {
-      if (raw?.k !== 'str') fail(`${label}必须是字符串`)
-      return raw.v
-    }
-    const num = (raw: RawExpr | undefined, label: string): number => {
-      if (raw?.k !== 'num') fail(`${label}必须是有限数字`)
-      return raw.v
-    }
-    const scalar = (raw: RawExpr | undefined, label: string): Scalar => {
-      if (raw?.k !== 'str' && raw?.k !== 'num') fail(`${label}必须是字符串或有限数字`)
-      return raw.v
-    }
-    const array = (raw: RawExpr | undefined, label: string): RawExpr[] => {
-      if (raw?.k !== 'arr') fail(`${label}必须是数组`)
-      return raw.items
-    }
-    const stringList = (raw: RawExpr | undefined, label: string, min: number, max: number): string[] => {
-      const items = array(raw, label)
-      if (items.length < min || items.length > max) fail(`${label}数量需在 ${min}..${max}`)
-      return items.map((item, i) => str(item, `${label}第 ${i + 1} 项`))
-    }
 
     switch (call.name) {
       case 'Stack': {
         count(1, 1)
         return { type: 'Stack', children: resolveChildren(args[0]!, 'Stack 子节点', stack, depth, budget) }
+      }
+      case 'Row': {
+        count(1, 1)
+        return { type: 'Row', children: resolveChildren(args[0]!, 'Row 子节点', stack, depth, budget) }
       }
       case 'Card': {
         count(2, 2)
@@ -382,6 +656,36 @@ function parseOrThrow(source: string): StackNode {
           title: str(args[0], 'Card 标题'),
           children: resolveChildren(args[1]!, 'Card 子节点', stack, depth, budget),
         }
+      }
+      case 'Details': {
+        count(2, 2)
+        return {
+          type: 'Details',
+          title: str(args[0], 'Details 标题'),
+          children: resolveChildren(args[1]!, 'Details 子节点', stack, depth, budget),
+        }
+      }
+      case 'Tabs': {
+        count(1, 1)
+        const rawTabs = array(args[0], 'Tabs 项')
+        if (rawTabs.length < 1 || rawTabs.length > LIMITS.children) {
+          fail(`Tabs 数量需在 1..${LIMITS.children}`)
+        }
+        const tabs: TabNode[] = rawTabs.map((item, idx) => {
+          rejectDisallowedValue(item)
+          if (item.k !== 'call' || item.name !== 'Tab') fail('Tabs 的项必须是 Tab(...)')
+          if (item.args.length !== 2) fail(`Tab 第 ${idx + 1} 项参数数量不正确`)
+          if (budget.nodes >= LIMITS.expandedNodes) {
+            fail(`节点展开数量超过上限 (${LIMITS.expandedNodes})，可能存在指数引用`)
+          }
+          budget.nodes += 1
+          return {
+            type: 'Tab',
+            label: str(item.args[0], `Tab 第 ${idx + 1} 项标题`),
+            children: resolveChildren(item.args[1]!, `Tab 第 ${idx + 1} 项子节点`, stack, depth, budget),
+          }
+        })
+        return { type: 'Tabs', tabs }
       }
       case 'Text': {
         count(1, 1)
@@ -393,9 +697,48 @@ function parseOrThrow(source: string): StackNode {
         if (!TONES.has(tone)) fail(`不支持的 Badge 状态: ${tone}`)
         return { type: 'Badge', text: str(args[0], 'Badge 文本'), tone: tone as Tone }
       }
+      case 'Callout': {
+        count(1, 3)
+        const text = str(args[0], 'Callout 文本')
+        const tone = args.length >= 2 ? str(args[1], 'Callout 状态') : 'info'
+        if (!TONES.has(tone)) fail(`不支持的 Callout 状态: ${tone}`)
+        const node: CalloutNode = { type: 'Callout', text, tone: tone as Tone }
+        if (args.length === 3) node.title = str(args[2], 'Callout 标题')
+        return node
+      }
+      case 'KeyValue': {
+        count(1, 1)
+        const rawItems = array(args[0], 'KeyValue 项')
+        if (rawItems.length > LIMITS.tableRows) fail(`KeyValue 数量超过上限 (${LIMITS.tableRows})`)
+        const allowed = new Set(['label', 'value'])
+        const items: KeyValueItem[] = rawItems.map((item, idx) => {
+          const fields = objFields(item, `KeyValue 第 ${idx + 1} 项`, allowed)
+          return {
+            label: str(fields.get('label'), `KeyValue 第 ${idx + 1} 项 label`),
+            value: scalar(fields.get('value'), `KeyValue 第 ${idx + 1} 项 value`),
+          }
+        })
+        spendElements(budget, items.length * 2)
+        return { type: 'KeyValue', items }
+      }
       case 'Stat': {
-        count(2, 2)
-        return { type: 'Stat', label: str(args[0], 'Stat 标签'), value: scalar(args[1], 'Stat 值') }
+        count(2, 5)
+        const node: StatNode = {
+          type: 'Stat',
+          label: str(args[0], 'Stat 标签'),
+          value: scalar(args[1], 'Stat 值'),
+        }
+        if (args.length >= 3) node.delta = str(args[2], 'Stat 变化量')
+        if (args.length >= 4) {
+          const tone = str(args[3], 'Stat 状态')
+          if (!TONES.has(tone)) fail(`不支持的 Stat 状态: ${tone}`)
+          node.tone = tone as Tone
+        }
+        if (args.length === 5) {
+          node.history = numberList(args[4], 'Stat 趋势数据', 2, LIMITS.arrayItems)
+          spendElements(budget, 4)
+        }
+        return node
       }
       case 'Progress': {
         count(2, 3)
@@ -411,44 +754,144 @@ function parseOrThrow(source: string): StackNode {
         const columns = stringList(args[0], 'Table 列名', 1, LIMITS.tableColumns)
         const rawRows = array(args[1], 'Table 行')
         if (rawRows.length > LIMITS.tableRows) fail(`Table 行数超过上限 (${LIMITS.tableRows})`)
+        let extraSparkWeight = 0
         const rows = rawRows.map((rowRaw, rowIndex) => {
           const cells = array(rowRaw, `Table 第 ${rowIndex + 1} 行`)
           if (cells.length !== columns.length) fail(`Table 第 ${rowIndex + 1} 行列数与列名不一致`)
-          return cells.map((cell, cellIndex) => scalar(cell, `Table 第 ${rowIndex + 1} 行第 ${cellIndex + 1} 列`))
+          return cells.map((cell, cellIndex): TableCell => {
+            const label = `Table 第 ${rowIndex + 1} 行第 ${cellIndex + 1} 列`
+            if (cell.k === 'arr') {
+              const vals = numberList(cell, label, 2, LIMITS.arrayItems)
+              extraSparkWeight += 2
+              return vals
+            }
+            return scalar(cell, label)
+          })
         })
-        spendElements(budget, TABLE_CELL_WEIGHT * (columns.length + rows.length * columns.length))
+        spendElements(
+          budget,
+          TABLE_CELL_WEIGHT * (columns.length + rows.length * columns.length) + extraSparkWeight,
+        )
         return { type: 'Table', columns, rows }
       }
-      case 'BarChart': {
-        count(2, 3)
-        const labels = stringList(args[0], 'BarChart 标签', 1, LIMITS.chartLabels)
-        const rawSeries = array(args[1], 'BarChart 系列')
-        if (rawSeries.length < 1 || rawSeries.length > LIMITS.chartSeries) {
-          fail(`BarChart 系列数量需在 1..${LIMITS.chartSeries}`)
+      case 'Steps': {
+        count(1, 2)
+        const rawItems = array(args[0], 'Steps 项')
+        if (rawItems.length < 1 || rawItems.length > LIMITS.tableRows) {
+          fail(`Steps 数量需在 1..${LIMITS.tableRows}`)
         }
-        const series = rawSeries.map((item, seriesIndex) => {
-          if (item.k !== 'call' || item.name !== 'Series') fail('BarChart 的系列必须是 Series(...)')
-          if (item.args.length !== 2) fail('Series 参数数量不正确')
-          const name = str(item.args[0], `Series 第 ${seriesIndex + 1} 项名称`)
-          const rawValues = array(item.args[1], `Series 第 ${seriesIndex + 1} 项数值`)
-          if (rawValues.length !== labels.length) fail(`BarChart 第 ${seriesIndex + 1} 个系列数值数量与标签不一致`)
-          const values = rawValues.map((rawValue, valueIndex) => {
-            const value = num(rawValue, `BarChart 第 ${seriesIndex + 1} 个系列第 ${valueIndex + 1} 个数值`)
-            if (value < 0) fail('BarChart 数值不能为负')
-            return value
-          })
-          return { name, values }
+        const allowed = new Set(['title', 'description', 'status', 'duration'])
+        const items: StepItem[] = rawItems.map((item, idx) => {
+          const fields = objFields(item, `Steps 第 ${idx + 1} 项`, allowed)
+          const step: StepItem = {
+            title: str(fields.get('title'), `Steps 第 ${idx + 1} 项 title`),
+          }
+          if (fields.has('description')) {
+            step.description = str(fields.get('description'), `Steps 第 ${idx + 1} 项 description`)
+          }
+          if (fields.has('status')) {
+            const status = str(fields.get('status'), `Steps 第 ${idx + 1} 项 status`)
+            if (!STEP_STATUSES.has(status)) fail(`不支持的 Steps 状态: ${status}`)
+            step.status = status as StepStatus
+          }
+          if (fields.has('duration')) {
+            step.duration = str(fields.get('duration'), `Steps 第 ${idx + 1} 项 duration`)
+          }
+          return step
         })
-        const unit = args.length === 3 ? str(args[2], 'BarChart 单位') : undefined
+        let direction: 'column' | 'row' = 'column'
+        if (args.length === 2) {
+          const dir = str(args[1], 'Steps 方向')
+          if (!STEP_DIRECTIONS.has(dir)) fail(`不支持的 Steps 方向: ${dir}`)
+          direction = dir as 'column' | 'row'
+        }
+        spendElements(budget, items.length * 3)
+        return { type: 'Steps', items, direction }
+      }
+      case 'BarChart': {
+        count(2, 4)
+        const labels = stringList(args[0], 'BarChart 标签', 1, LIMITS.chartLabels)
+        const series = resolveSeries(args[1]!, labels.length, 'BarChart', LIMITS.chartSeries, false)
+        const unit = args.length >= 3 ? str(args[2], 'BarChart 单位') : undefined
+        const whole = args.length === 4 ? bool(args[3], 'BarChart whole 参数') : undefined
         const elementCost =
           labels.length * series.length * CHART_BAR_WEIGHT +
           labels.length * CHART_GROUP_WEIGHT +
           series.length * CHART_LEGEND_WEIGHT +
           (unit ? 1 : 0)
         spendElements(budget, elementCost)
+        const node: BarChartNode = { type: 'BarChart', labels, series }
+        if (unit !== undefined) node.unit = unit
+        if (whole !== undefined) node.whole = whole
+        return node
+      }
+      case 'LineChart': {
+        count(2, 3)
+        const labels = stringList(args[0], 'LineChart 标签', 1, LIMITS.chartLabels)
+        const series = resolveNullableSeries(args[1]!, labels.length, 'LineChart', LIMITS.chartSeries)
+        const unit = args.length === 3 ? str(args[2], 'LineChart 单位') : undefined
+        const elementCost =
+          labels.length * series.length * 2 +
+          series.length * CHART_LEGEND_WEIGHT +
+          (unit ? 1 : 0)
+        spendElements(budget, elementCost)
         return unit === undefined
-          ? { type: 'BarChart', labels, series }
-          : { type: 'BarChart', labels, series, unit }
+          ? { type: 'LineChart', labels, series }
+          : { type: 'LineChart', labels, series, unit }
+      }
+      case 'Heatmap': {
+        count(2, 3)
+        const labels = stringList(args[0], 'Heatmap 标签', 1, LIMITS.chartLabels)
+        const series = resolveSeries(args[1]!, labels.length, 'Heatmap', LIMITS.heatmapSeries, true)
+        const unit = args.length === 3 ? str(args[2], 'Heatmap 单位') : undefined
+        spendElements(budget, labels.length * series.length + series.length + labels.length)
+        return unit === undefined
+          ? { type: 'Heatmap', labels, series }
+          : { type: 'Heatmap', labels, series, unit }
+      }
+      case 'Waterfall': {
+        count(4, 5)
+        const startLabel = str(args[0], 'Waterfall 起点标签')
+        const start = num(args[1], 'Waterfall 起点值')
+        const rawChanges = array(args[2], 'Waterfall 变化项')
+        if (rawChanges.length < 1 || rawChanges.length > LIMITS.chartLabels) {
+          fail(`Waterfall 变化项数量需在 1..${LIMITS.chartLabels}`)
+        }
+        const allowed = new Set(['label', 'delta'])
+        const changes: WaterfallChange[] = rawChanges.map((item, idx) => {
+          const fields = objFields(item, `Waterfall 第 ${idx + 1} 项`, allowed)
+          return {
+            label: str(fields.get('label'), `Waterfall 第 ${idx + 1} 项 label`),
+            delta: num(fields.get('delta'), `Waterfall 第 ${idx + 1} 项 delta`),
+          }
+        })
+        const endLabel = str(args[3], 'Waterfall 终点标签')
+        const unit = args.length === 5 ? str(args[4], 'Waterfall 单位') : undefined
+        spendElements(budget, (changes.length + 2) * 4)
+        return unit === undefined
+          ? { type: 'Waterfall', startLabel, start, changes, endLabel }
+          : { type: 'Waterfall', startLabel, start, changes, endLabel, unit }
+      }
+      case 'Gantt': {
+        count(1, 2)
+        const rawTasks = array(args[0], 'Gantt 任务')
+        if (rawTasks.length < 1 || rawTasks.length > LIMITS.tableRows) {
+          fail(`Gantt 任务数量需在 1..${LIMITS.tableRows}`)
+        }
+        const allowed = new Set(['label', 'start', 'end'])
+        const tasks: GanttTask[] = rawTasks.map((item, idx) => {
+          const fields = objFields(item, `Gantt 第 ${idx + 1} 项`, allowed)
+          const label = str(fields.get('label'), `Gantt 第 ${idx + 1} 项 label`)
+          const start = num(fields.get('start'), `Gantt 第 ${idx + 1} 项 start`)
+          const end = num(fields.get('end'), `Gantt 第 ${idx + 1} 项 end`)
+          if (end < start) fail(`Gantt 第 ${idx + 1} 项 end 不能小于 start`)
+          return { label, start, end }
+        })
+        const unit = args.length === 2 ? str(args[1], 'Gantt 单位') : undefined
+        spendElements(budget, tasks.length * 4)
+        return unit === undefined
+          ? { type: 'Gantt', tasks }
+          : { type: 'Gantt', tasks, unit }
       }
       default:
         return fail(`不支持的组件: ${call.name}`)

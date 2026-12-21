@@ -344,6 +344,52 @@ def check(port, root, key, server_bin, env):
         desktop.shutdown()
 
 
+def check_first_run_password(server_bin, root):
+    env = dict(os.environ, GOLDCAGE_PORT="0", GOLDCAGE_AUTH_FILE=str(root / "first-run-auth.json"))
+    env.pop("GOLDCAGE_TOKEN", None)
+    with subprocess.Popen([server_bin], cwd=root, env=env, stdout=subprocess.PIPE, text=True) as proc:
+        try:
+            line = proc.stdout.readline()
+            port = int(line.split("127.0.0.1:")[1].split()[0])
+
+            def send(path, body=None, auth_token=None):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                hdrs = {"Host": f"127.0.0.1:{port}"}
+                if auth_token:
+                    hdrs["Authorization"] = f"Bearer {auth_token}"
+                if body is not None:
+                    hdrs["Content-Type"] = "application/json"
+                m = "POST" if body is not None else "GET"
+                conn.request(m, f"/api/{path}", body=body, headers=hdrs)
+                res = conn.getresponse()
+                data = res.read()
+                conn.close()
+                return res.status, data
+
+            st, data = send("auth/status")
+            assert st == 200 and json.loads(data) == {"initialized": False}, (st, data)
+            st, _ = send("login", json.dumps({"password": "mypassword"}).encode())
+            assert st == 409, st
+            st, _ = send("auth/setup", json.dumps({"password": "12345"}).encode())
+            assert st == 400, st
+            st, data = send("auth/setup", json.dumps({"password": "mypassword"}).encode())
+            assert st == 201, (st, data)
+            sess = json.loads(data)["session"]
+            assert sess
+            st, _ = send("instances", auth_token=sess)
+            assert st == 200, st
+            st, _ = send("auth/setup", json.dumps({"password": "anotherpw"}).encode())
+            assert st == 409, st
+            st, data = send("auth/status")
+            assert st == 200 and json.loads(data) == {"initialized": True}, (st, data)
+            st, _ = send("login", json.dumps({"password": "wrongpassword"}).encode())
+            assert st == 401, st
+            st, data = send("login", json.dumps({"password": "mypassword"}).encode())
+            assert st == 200 and json.loads(data).get("session"), (st, data)
+        finally:
+            proc.terminate()
+
+
 def run():
     server_bin = sys.argv[1]
     agent_bin = sys.argv[2]
@@ -357,6 +403,7 @@ def run():
         (root / ".env").write_text("DESKTOP_PORT=3100\nDATA_VOLUME=test-home\n", encoding="utf-8")
         (root / "web/dist").mkdir(parents=True)
         (root / "web/dist/index.html").write_text("test", encoding="utf-8")
+        check_first_run_password(server_bin, root)
         key = os.urandom(32).hex()
         env = dict(
             os.environ,

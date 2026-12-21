@@ -1,0 +1,587 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useChatStream } from '@/chat/useChatStream'
+import { SessionSidebar } from '@/components/chat/SessionSidebar'
+import { ChatPane } from '@/components/chat/ChatPane'
+import { WorkbenchHeader } from '@/components/layout/WorkbenchHeader'
+import { ContextPanelRail } from '@/components/layout/ContextPanelRail'
+import { CommandPalette } from '@/components/ui/CommandPalette'
+import { WorkbenchDock, type DockOpenRequest, type WorkbenchDockHandle } from '@/components/workbench/WorkbenchDock'
+import { useServerStore } from '@/store/serverStore'
+import {
+  useWorkbenchUiStore,
+  type DockTab
+} from '@/store/workbenchUiStore'
+import type { TerminalStatusPayload } from '@/terminal-protocol'
+import type { ProviderId } from '@/chat-protocol'
+import { computeSessionTelemetry } from '@/chat/usageTelemetry'
+import { cn } from '@/lib/utils'
+
+interface WorkbenchPageProps {
+  instanceName: string
+  onGoBack: () => void
+  onRequestLogout: () => void
+}
+
+type MobileView = 'chat' | DockTab
+
+const DESKTOP_MIN = 1024
+const MOBILE_TABS: readonly { id: MobileView; label: string }[] = [
+  { id: 'chat', label: '对话' },
+  { id: 'status', label: '状态' },
+  { id: 'files', label: '文件' },
+  { id: 'git', label: 'Git' },
+  { id: 'preview', label: '预览' },
+  { id: 'terminal', label: '终端' }
+]
+
+export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: WorkbenchPageProps) {
+  const instances = useServerStore((s) => s.instances)
+  const refreshing = useServerStore((s) => s.refreshing)
+  const refresh = useServerStore((s) => s.refresh)
+
+  const sidebarOpen = useWorkbenchUiStore((s) => s.sidebarOpen)
+  const sidebarWidth = useWorkbenchUiStore((s) => s.sidebarWidth)
+  const dockOpen = useWorkbenchUiStore((s) => s.dockOpen)
+  const dockPosition = useWorkbenchUiStore((s) => s.dockPosition)
+  const dockTab = useWorkbenchUiStore((s) => s.dockTab)
+  const dockRightWidth = useWorkbenchUiStore((s) => s.dockRightWidth)
+  const dockBottomHeight = useWorkbenchUiStore((s) => s.dockBottomHeight)
+  const setSidebarOpen = useWorkbenchUiStore((s) => s.setSidebarOpen)
+  const setSidebarWidth = useWorkbenchUiStore((s) => s.setSidebarWidth)
+  const setDockOpen = useWorkbenchUiStore((s) => s.setDockOpen)
+  const toggleDockPosition = useWorkbenchUiStore((s) => s.toggleDockPosition)
+  const setDockTab = useWorkbenchUiStore((s) => s.setDockTab)
+  const setDockRightWidth = useWorkbenchUiStore((s) => s.setDockRightWidth)
+  const setDockBottomHeight = useWorkbenchUiStore((s) => s.setDockBottomHeight)
+  const setCommandPaletteOpen = useWorkbenchUiStore((s) => s.setCommandPaletteOpen)
+
+  const chat = useChatStream(instanceName)
+
+  const dockRef = useRef<WorkbenchDockHandle | null>(null)
+  const openSeqRef = useRef(0)
+
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  )
+  const [viewportHeight, setViewportHeight] = useState(() =>
+    typeof window !== 'undefined' ? window.innerHeight : 800
+  )
+  const [mountedTabs, setMountedTabs] = useState<Record<DockTab, boolean>>(() => ({
+    status: true,
+    files: dockOpen && dockTab === 'files',
+    git: dockOpen && dockTab === 'git',
+    preview: dockOpen && dockTab === 'preview',
+    terminal: false // Lazy mount terminal to conserve WebSocket slots
+  }))
+  const [mobileView, setMobileView] = useState<MobileView>('chat')
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false)
+  const [filesOpenFile, setFilesOpenFile] = useState<DockOpenRequest | null>(null)
+  const [gitOpenRoot, setGitOpenRoot] = useState<DockOpenRequest | null>(null)
+  const [previewOpenFile, setPreviewOpenFile] = useState<DockOpenRequest | null>(null)
+  const [dirtyCount, setDirtyCount] = useState(0)
+  const [terminalStatus, setTerminalStatus] = useState<TerminalStatusPayload>({
+    state: 'connecting',
+    label: '终端未启动'
+  })
+  const [dragging, setDragging] = useState<'sidebar' | 'right' | 'bottom' | null>(null)
+
+  const isDesktop = viewportWidth >= DESKTOP_MIN
+
+  const instance = useMemo(
+    () => instances.find((item) => item.name === instanceName),
+    [instances, instanceName]
+  )
+  const desktopUrl = instance && instance.status === 'ready' ? `http://127.0.0.1:${instance.port}/` : ''
+  const desktopTitle = desktopUrl
+    ? '在新标签页打开桌面'
+    : refreshing
+      ? '正在读取实例桌面地址'
+      : '实例桌面尚未就绪'
+
+  const telemetry = useMemo(
+    () => computeSessionTelemetry(chat.turns, chat.activeProvider, chat.activeModel),
+    [chat.activeModel, chat.activeProvider, chat.turns]
+  )
+
+  const globalStatusLabel = useMemo(() => {
+    if (dockOpen && dockTab === 'terminal' && mountedTabs.terminal) {
+      return terminalStatus.label
+    }
+    return chat?.statusText || '正在连接…'
+  }, [dockOpen, dockTab, mountedTabs.terminal, terminalStatus.label, chat?.statusText])
+
+  const globalStatusTone = useMemo<'ready' | 'busy' | 'error'>(() => {
+    if (dockOpen && dockTab === 'terminal' && mountedTabs.terminal) {
+      if (terminalStatus.state === 'ready') return 'ready'
+      if (terminalStatus.state === 'connecting' || terminalStatus.state === 'reconnecting') return 'busy'
+      return 'error'
+    }
+    if (chat?.connState === 'ready') return chat?.turnActive || chat?.streaming ? 'busy' : 'ready'
+    if (chat?.connState === 'connecting' || chat?.connecting) return 'busy'
+    return 'error'
+  }, [dockOpen, dockTab, mountedTabs.terminal, terminalStatus.state, chat?.connState, chat?.turnActive, chat?.streaming, chat?.connecting])
+
+  useEffect(() => {
+    const prevTitle = document.title
+    document.title = `${instanceName || '工作台'} · FarHaven（远栖）`
+    void refresh()
+    return () => {
+      document.title = prevTitle
+    }
+  }, [instanceName, refresh])
+
+  useEffect(() => {
+    const sync = () => {
+      setViewportWidth(Math.round(window.visualViewport?.width ?? window.innerWidth))
+      setViewportHeight(Math.round(window.visualViewport?.height ?? window.innerHeight))
+    }
+    window.addEventListener('resize', sync)
+    window.visualViewport?.addEventListener('resize', sync)
+    return () => {
+      window.removeEventListener('resize', sync)
+      window.visualViewport?.removeEventListener('resize', sync)
+    }
+  }, [])
+
+  useEffect(() => {
+    setFilesOpenFile(null)
+    setGitOpenRoot(null)
+    setPreviewOpenFile(null)
+    setDirtyCount(0)
+    setTerminalStatus({ state: 'connecting', label: '终端未启动' })
+    setMountedTabs((prev) => ({ ...prev, terminal: false }))
+  }, [instanceName])
+
+  const ensureMounted = useCallback((tab: DockTab) => {
+    setMountedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }))
+  }, [])
+
+  const openDockTab = useCallback(
+    (tab: DockTab, toggleIfActive = false) => {
+      if (!isDesktop) {
+        ensureMounted(tab)
+        setMobileView(tab)
+        if (tab === 'terminal') {
+          window.requestAnimationFrame(() => dockRef.current?.refitTerminal())
+        }
+        return
+      }
+      ensureMounted(tab)
+      setDockTab(tab, toggleIfActive)
+      if (tab === 'terminal') {
+        window.requestAnimationFrame(() => {
+          dockRef.current?.refitTerminal()
+          dockRef.current?.focusTerminal()
+        })
+      }
+    },
+    [ensureMounted, isDesktop, setDockTab]
+  )
+
+  const handleToggleSidebar = useCallback(() => {
+    if (!isDesktop) {
+      setMobileDrawerOpen((v) => !v)
+      return
+    }
+    setSidebarOpen(!sidebarOpen)
+  }, [isDesktop, setSidebarOpen, sidebarOpen])
+
+  const nextReq = (path: string): DockOpenRequest => {
+    openSeqRef.current += 1
+    return { path, seq: openSeqRef.current }
+  }
+
+  const openFiles = useCallback(
+    (path: string) => {
+      setFilesOpenFile(nextReq(path))
+      openDockTab('files', false)
+    },
+    [openDockTab]
+  )
+
+  const openGit = useCallback(
+    (path: string) => {
+      setGitOpenRoot(nextReq(path))
+      openDockTab('git', false)
+    },
+    [openDockTab]
+  )
+
+  const openPreview = useCallback(
+    (path: string) => {
+      setPreviewOpenFile(nextReq(path))
+      openDockTab('preview', false)
+    },
+    [openDockTab]
+  )
+
+  const startResize = (kind: 'sidebar' | 'right' | 'bottom', e: React.PointerEvent) => {
+    e.preventDefault()
+    setDragging(kind)
+    const startX = e.clientX
+    const startY = e.clientY
+    const initialSidebar = sidebarWidth
+    const initialRight = dockRightWidth
+    const initialBottom = dockBottomHeight
+
+    const onMove = (ev: PointerEvent) => {
+      if (kind === 'sidebar') {
+        setSidebarWidth(initialSidebar + (ev.clientX - startX))
+      } else if (kind === 'right') {
+        const maxRight = Math.max(320, Math.min(Math.round(viewportWidth * 0.62), viewportWidth - 360 - (sidebarOpen ? sidebarWidth : 0)))
+        setDockRightWidth(Math.min(maxRight, initialRight - (ev.clientX - startX)))
+      } else {
+        const maxBottom = Math.max(200, Math.round(viewportHeight * 0.6))
+        setDockBottomHeight(Math.min(maxBottom, initialBottom - (ev.clientY - startY)))
+      }
+    }
+
+    const onUp = () => {
+      setDragging(null)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      if (dockTab === 'terminal') {
+        window.requestAnimationFrame(() => dockRef.current?.refitTerminal())
+      }
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+
+  const effectiveRightWidth = Math.min(
+    Math.max(320, Math.round(viewportWidth * 0.62)),
+    dockRightWidth
+  )
+  const effectiveBottomHeight = Math.min(
+    Math.max(200, Math.round(viewportHeight * 0.6)),
+    dockBottomHeight
+  )
+
+  const paletteProviders = useMemo(
+    () => (chat?.providers ?? []).map((p) => ({ id: p.id, label: p.label })),
+    [chat?.providers]
+  )
+
+  const workStatusProps = useMemo(
+    () => ({
+      instanceName,
+      activeSessionTitle: chat?.activeSessionTitle,
+      statusText: chat?.statusText || '正在连接…',
+      turnActive: Boolean(chat?.turnActive),
+      activeProvider: chat.activeProvider,
+      activeModel: chat.activeModel,
+      providers: chat.providers,
+      telemetry,
+      onSelectProvider: chat.setProvider,
+      onRefreshProviders: chat.refreshProviders,
+      onOpenFile: openFiles,
+      onOpenGit: openGit
+    }),
+    [
+      chat.activeModel,
+      chat.activeProvider,
+      chat?.activeSessionTitle,
+      chat.providers,
+      chat.refreshProviders,
+      chat.setProvider,
+      chat?.statusText,
+      chat?.turnActive,
+      instanceName,
+      openFiles,
+      openGit,
+      telemetry
+    ]
+  )
+
+  return (
+    <div
+      className={cn(
+        'oc-workspace flex h-dvh w-full flex-col overflow-hidden text-[var(--surface-foreground)]',
+        dragging && 'select-none'
+      )}
+    >
+      <WorkbenchHeader
+        instanceName={instanceName}
+        activeSessionTitle={chat?.activeSessionTitle}
+        statusLabel={globalStatusLabel}
+        statusTone={globalStatusTone}
+        desktopUrl={desktopUrl}
+        desktopTitle={desktopTitle}
+        refreshing={refreshing}
+        sidebarOpen={isDesktop ? sidebarOpen : mobileDrawerOpen}
+        showReconnect={chat?.connState === 'offline' || chat?.connState === 'error' || Boolean(chat?.remoteBusy)}
+        canReset={Boolean(chat?.canReset)}
+        onGoBack={onGoBack}
+        onToggleSidebar={handleToggleSidebar}
+        onReconnect={chat?.reconnect}
+        onResetSession={chat?.resetSession}
+        onRefresh={() => void refresh()}
+        onLogout={onRequestLogout}
+      />
+
+      {/* Mobile Tab Switcher */}
+      {!isDesktop && (
+        <div
+          className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto px-2.5 pb-1"
+          role="tablist"
+          aria-label="工作台视图"
+        >
+          {MOBILE_TABS.map((tab) => {
+            const active = mobileView === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  setMobileView(tab.id)
+                  if (tab.id !== 'chat') {
+                    ensureMounted(tab.id)
+                    if (tab.id === 'terminal') {
+                      window.requestAnimationFrame(() => dockRef.current?.refitTerminal())
+                    }
+                  }
+                }}
+                className={cn(
+                  'h-6.5 cursor-pointer whitespace-nowrap rounded-md px-2.5 text-xs transition-all',
+                  active
+                    ? 'bg-[var(--surface-background)] font-medium text-[var(--surface-foreground)] shadow-[var(--oc-elevation-button)]'
+                    : 'text-[var(--surface-muted-foreground)] hover:text-[var(--surface-foreground)]'
+                )}
+              >
+                {tab.label}
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      {/* Desktop Body */}
+      {isDesktop ? (
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden pb-2">
+          {sidebarOpen && (
+            <>
+              <div className="h-full min-h-0 shrink-0 overflow-hidden" style={{ width: sidebarWidth }}>
+                <SessionSidebar chat={chat} collapsed={false} />
+              </div>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="调整会话栏宽度"
+                onPointerDown={(e) => startResize('sidebar', e)}
+                className="group relative flex w-2 shrink-0 cursor-col-resize items-center justify-center bg-transparent"
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'h-10 w-[3px] rounded-full transition-colors',
+                    dragging === 'sidebar'
+                      ? 'bg-[var(--primary-base)]'
+                      : 'bg-transparent group-hover:bg-[color-mix(in_srgb,var(--surface-foreground)_22%,transparent)]'
+                  )}
+                />
+              </div>
+            </>
+          )}
+
+          {/* Center Chat + optional Bottom Dock */}
+          <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col', !sidebarOpen && 'ml-2')}>
+            <div className="oc-chat-frame oc-workspace-panel flex min-h-0 min-w-0 flex-1 flex-col">
+              <ChatPane
+                chat={chat}
+                instanceName={instanceName}
+                onOpenFile={openFiles}
+                onOpenDockTab={(tab) => openDockTab(tab, false)}
+              />
+            </div>
+
+            {dockOpen && dockPosition === 'bottom' && (
+              <>
+                <div
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label="调整底部面板高度"
+                  onPointerDown={(e) => startResize('bottom', e)}
+                  className="group relative flex h-2 shrink-0 cursor-row-resize items-center justify-center bg-transparent"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'h-[3px] w-10 rounded-full transition-colors',
+                      dragging === 'bottom'
+                        ? 'bg-[var(--primary-base)]'
+                        : 'bg-transparent group-hover:bg-[color-mix(in_srgb,var(--surface-foreground)_22%,transparent)]'
+                    )}
+                  />
+                </div>
+                <div
+                  className="oc-panel-edge oc-workspace-panel flex w-full min-h-0 shrink-0 flex-col"
+                  style={{ height: effectiveBottomHeight }}
+                >
+                  <WorkbenchDock
+                    ref={dockRef}
+                    name={instanceName}
+                    activeTab={dockTab}
+                    position="bottom"
+                    mountedTabs={mountedTabs}
+                    filesOpenFile={filesOpenFile}
+                    gitOpenRoot={gitOpenRoot}
+                    previewOpenFile={previewOpenFile}
+                    dirtyCount={dirtyCount}
+                    terminalStatus={terminalStatus}
+                    onSelectTab={(tab) => openDockTab(tab, false)}
+                    onTogglePosition={toggleDockPosition}
+                    onClose={() => setDockOpen(false)}
+                    onOpenFiles={openFiles}
+                    onOpenGit={openGit}
+                    onOpenPreview={openPreview}
+                    onTerminalStatus={setTerminalStatus}
+                    onDirtyCount={setDirtyCount}
+                    workStatus={workStatusProps}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Optional Right Dock */}
+          {dockOpen && dockPosition === 'right' && (
+            <>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="调整右侧面板宽度"
+                onPointerDown={(e) => startResize('right', e)}
+                className="group relative flex w-2 shrink-0 cursor-col-resize items-center justify-center bg-transparent"
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'h-10 w-[3px] rounded-full transition-colors',
+                    dragging === 'right'
+                      ? 'bg-[var(--primary-base)]'
+                      : 'bg-transparent group-hover:bg-[color-mix(in_srgb,var(--surface-foreground)_22%,transparent)]'
+                  )}
+                />
+              </div>
+              <div
+                className="oc-panel-edge oc-workspace-panel flex h-full min-h-0 shrink-0 flex-col"
+                style={{ width: effectiveRightWidth }}
+              >
+                <WorkbenchDock
+                  ref={dockRef}
+                  name={instanceName}
+                  activeTab={dockTab}
+                  position="right"
+                  mountedTabs={mountedTabs}
+                  filesOpenFile={filesOpenFile}
+                  gitOpenRoot={gitOpenRoot}
+                  previewOpenFile={previewOpenFile}
+                  dirtyCount={dirtyCount}
+                  terminalStatus={terminalStatus}
+                  onSelectTab={(tab) => openDockTab(tab, false)}
+                  onTogglePosition={toggleDockPosition}
+                  onClose={() => setDockOpen(false)}
+                  onOpenFiles={openFiles}
+                  onOpenGit={openGit}
+                  onOpenPreview={openPreview}
+                  onTerminalStatus={setTerminalStatus}
+                  onDirtyCount={setDirtyCount}
+                  workStatus={workStatusProps}
+                />
+              </div>
+            </>
+          )}
+
+          {/* Slim 40px Right Edge ContextPanelRail */}
+          <ContextPanelRail
+            dockOpen={dockOpen}
+            activeTab={dockTab}
+            dockPosition={dockPosition}
+            dirtyCount={dirtyCount}
+            turnActive={Boolean(chat?.turnActive)}
+            terminalMounted={mountedTabs.terminal}
+            terminalStatus={terminalStatus}
+            onSelectTab={(tab) => openDockTab(tab, true)}
+            onTogglePosition={toggleDockPosition}
+            onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          />
+        </div>
+      ) : (
+        /* Mobile Body */
+        <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden px-2 pb-2">
+          <div
+            className={cn(
+              'oc-chat-frame oc-workspace-panel absolute inset-x-2 bottom-2 top-0 flex flex-col',
+              mobileView !== 'chat' && 'pointer-events-none invisible opacity-0'
+            )}
+          >
+            <ChatPane
+              chat={chat}
+              instanceName={instanceName}
+              onOpenFile={openFiles}
+              onOpenDockTab={(tab) => openDockTab(tab, false)}
+            />
+          </div>
+
+          {mobileView !== 'chat' && (
+            <div className="oc-panel-edge oc-workspace-panel absolute inset-x-2 bottom-2 top-0 flex flex-col">
+              <WorkbenchDock
+                ref={dockRef}
+                name={instanceName}
+                activeTab={mobileView}
+                position="right"
+                standalone
+                mountedTabs={mountedTabs}
+                filesOpenFile={filesOpenFile}
+                gitOpenRoot={gitOpenRoot}
+                previewOpenFile={previewOpenFile}
+                dirtyCount={dirtyCount}
+                terminalStatus={terminalStatus}
+                onSelectTab={(tab) => openDockTab(tab, false)}
+                onTogglePosition={toggleDockPosition}
+                onClose={() => setMobileView('chat')}
+                onOpenFiles={openFiles}
+                onOpenGit={openGit}
+                onOpenPreview={openPreview}
+                onTerminalStatus={setTerminalStatus}
+                onDirtyCount={setDirtyCount}
+                workStatus={workStatusProps}
+              />
+            </div>
+          )}
+
+          {mobileDrawerOpen && (
+            <div
+              className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px]"
+              onClick={() => setMobileDrawerOpen(false)}
+            >
+              <div
+                className="oc-workspace h-full w-[min(300px,84vw)] border-r border-[var(--oc-edge)] shadow-[var(--oc-elevation-floating)]"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <SessionSidebar
+                  chat={chat}
+                  onCloseMobile={() => setMobileDrawerOpen(false)}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      <CommandPalette
+        providers={paletteProviders}
+        activeProvider={chat?.activeProvider}
+        onSelectProvider={(id) => chat?.setProvider?.(id as ProviderId)}
+        onCreateSession={() => void chat?.createSession?.('新会话', chat.activeProvider, chat.activeModel || undefined)}
+        onOpenDockTab={(tab) => openDockTab(tab, false)}
+        onToggleSidebar={handleToggleSidebar}
+        onToggleDock={() => setDockOpen(!dockOpen)}
+        onGoBack={onGoBack}
+      />
+    </div>
+  )
+}

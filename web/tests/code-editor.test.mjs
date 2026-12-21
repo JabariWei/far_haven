@@ -174,8 +174,8 @@ edit = applyEdit('  ', indentSelection('  ', 0, 0, true))
 assert.equal(edit.value, '')
 assert.equal(edit.start, 0)
 
-// --- Store dirty registry used by App.vue logout confirmation ---
-const { hasUnsavedEditors, markEditorUnsaved } = await import('../src/store.ts')
+// --- Store dirty registry used by App.tsx logout confirmation ---
+const { hasUnsavedEditors, markEditorUnsaved } = await import('../src/store/serverStore.ts')
 assert.equal(typeof markEditorUnsaved, 'function')
 assert.equal(typeof hasUnsavedEditors, 'function')
 const tokenA = Symbol('editor-a')

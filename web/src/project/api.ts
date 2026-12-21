@@ -1,4 +1,4 @@
-import { useServer } from '../store'
+import { useServerStore } from '../store/serverStore'
 
 /**
  * 项目接口返回 { ok: false, code, message } 时抛出的错误。
@@ -41,7 +41,7 @@ function isStale(session: string, token: string, name: string, epoch: number, ro
 }
 
 export async function project<T>(name: string, body: Record<string, unknown>): Promise<T> {
-  const server = useServer()
+  const server = useServerStore.getState()
   // 每次请求实时读取会话，不缓存 token；请求期间会话或实例变化后丢弃迟到回复。
   const token = server.session
   if (activeInstance !== name) {
@@ -52,7 +52,9 @@ export async function project<T>(name: string, body: Record<string, unknown>): P
   const route = routeInstance()
 
   const res = await server.request('instances/' + encodeURIComponent(name) + '/project', body)
-  if (isStale(server.session, token, name, epoch, route)) throw new Error(STALE_MESSAGE)
+  if (isStale(useServerStore.getState().session, token, name, epoch, route)) {
+    throw new Error(STALE_MESSAGE)
+  }
 
   let payload: unknown
   try {
@@ -60,7 +62,9 @@ export async function project<T>(name: string, body: Record<string, unknown>): P
   } catch {
     throw new Error('项目接口返回了无法解析的响应')
   }
-  if (isStale(server.session, token, name, epoch, route)) throw new Error(STALE_MESSAGE)
+  if (isStale(useServerStore.getState().session, token, name, epoch, route)) {
+    throw new Error(STALE_MESSAGE)
+  }
 
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error('项目接口返回了无效响应')

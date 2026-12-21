@@ -124,6 +124,33 @@ RUN set -eu; \
     mv /usr/libexec/mutter-devkit /usr/libexec/farhaven/mutter-devkit.fedora; \
     ln -s /usr/local/bin/box-gnome-display /usr/libexec/mutter-devkit
 
+# 预装 4 个 AI CLI 到 /config 之外，避免数据卷挂载覆盖，并确保 abc (uid 1000) 可执行。
+RUN set -eu; \
+    npm install -g @openai/codex @opencode/cli; \
+    install -d -m 755 /opt/farhaven-clis; \
+    HOME=/opt/farhaven-clis bash -c 'curl -fsSL --retry 3 https://claude.ai/install.sh | bash'; \
+    HOME=/opt/farhaven-clis bash -c 'curl -fsSL --retry 3 https://antigravity.google/cli/install.sh | bash'; \
+    for bin in claude agy; do \
+      found=""; \
+      for cand in \
+        "/opt/farhaven-clis/.local/bin/$bin" \
+        "/opt/farhaven-clis/.antigravity/bin/$bin" \
+        "/opt/farhaven-clis/bin/$bin"; do \
+        if [ -x "$cand" ]; then found="$cand"; break; fi; \
+      done; \
+      if [ -z "$found" ]; then \
+        found="$(find /opt/farhaven-clis -maxdepth 5 \( -type f -o -type l \) -name "$bin" -perm /111 2>/dev/null | head -n 1 || true)"; \
+      fi; \
+      test -n "$found"; \
+      ln -sfn "$found" "/usr/local/bin/$bin"; \
+    done; \
+    chmod -R a+rX /opt/farhaven-clis; \
+    for bin in claude codex opencode agy; do \
+      resolved="$(command -v "$bin")"; \
+      echo "CLI $bin -> $resolved"; \
+      su -s /bin/sh abc -c "PATH=/usr/local/bin:/usr/bin:/bin command -v $bin >/dev/null && test -x \"\$(PATH=/usr/local/bin:/usr/bin:/bin command -v $bin)\""; \
+    done
+
 COPY --from=agent-builder /src/target/release/goldcage-agent /usr/local/bin/goldcage-agent
 COPY --from=display-bridge /src/mutter-devkit /usr/libexec/farhaven/
 COPY --from=display-bridge /src/display-source.tar.gz /usr/local/share/farhaven/

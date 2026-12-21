@@ -3,7 +3,7 @@ use crate::{
     MAX_HISTORY_TOOL_OUTPUT_BYTES, MAX_HISTORY_TOOLS, MAX_LINE, MAX_SESSIONS,
     MAX_TOOL_EVENT_BYTES, allowed_keys, exact_keys,
     path::{clean_title, is_hex_id, is_session_id},
-    valid_tool_name,
+    valid_model_id, valid_provider_id, valid_tool_name,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -33,6 +33,10 @@ pub enum ChatCommand {
             skip_serializing_if = "Option::is_none"
         )]
         auto_read: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     Cancel,
     Reset,
@@ -40,9 +44,14 @@ pub enum ChatCommand {
         id: String,
         allow: bool,
     },
+    Providers,
     Sessions,
     Create {
         title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     Select {
         id: String,
@@ -62,6 +71,8 @@ pub fn validate_command(cmd: ChatCommand) -> Result<ChatCommand, &'static str> {
             text,
             tools,
             auto_read,
+            provider,
+            model,
         } => {
             if text.is_empty() || text.len() > CHAT_MAX_BYTES {
                 return Err("消息长度需为 1–16384 字节");
@@ -72,10 +83,22 @@ pub fn validate_command(cmd: ChatCommand) -> Result<ChatCommand, &'static str> {
             if auto_read == Some(true) && !tools.unwrap_or(false) {
                 return Err("仅工具模式支持只读自动放行");
             }
+            if let Some(ref p) = provider
+                && !valid_provider_id(p)
+            {
+                return Err("引擎标识无效");
+            }
+            if let Some(ref m) = model
+                && !valid_model_id(m)
+            {
+                return Err("模型标识无效");
+            }
             Ok(ChatCommand::Send {
                 text,
                 tools,
                 auto_read,
+                provider,
+                model,
             })
         }
         ChatCommand::Decision { id, allow } => {
@@ -84,9 +107,27 @@ pub fn validate_command(cmd: ChatCommand) -> Result<ChatCommand, &'static str> {
             }
             Ok(ChatCommand::Decision { id, allow })
         }
-        ChatCommand::Create { title } => {
+        ChatCommand::Create {
+            title,
+            provider,
+            model,
+        } => {
             let title = clean_title(&title).ok_or("会话标题无效")?;
-            Ok(ChatCommand::Create { title })
+            if let Some(ref p) = provider
+                && !valid_provider_id(p)
+            {
+                return Err("引擎标识无效");
+            }
+            if let Some(ref m) = model
+                && !valid_model_id(m)
+            {
+                return Err("模型标识无效");
+            }
+            Ok(ChatCommand::Create {
+                title,
+                provider,
+                model,
+            })
         }
         ChatCommand::Select { id } => {
             if !is_session_id(&id) {
@@ -233,7 +274,7 @@ fn valid_sessions(value: &Value) -> bool {
     let mut seen = Vec::new();
     let mut active_found = false;
     for item in items {
-        if !exact_keys(item, &["id", "title"]) {
+        if !allowed_keys(item, &["id", "title"], &["provider", "model"]) {
             return false;
         }
         let Some(id) = item.get("id").and_then(Value::as_str) else {
@@ -245,10 +286,75 @@ fn valid_sessions(value: &Value) -> bool {
         if !is_session_id(id) || clean_title(title).is_none() || seen.contains(&id) {
             return false;
         }
+        if let Some(p) = item.get("provider")
+            && !p.as_str().is_some_and(valid_provider_id)
+        {
+            return false;
+        }
+        if let Some(m) = item.get("model")
+            && !m.as_str().is_some_and(valid_model_id)
+        {
+            return false;
+        }
         seen.push(id);
         active_found |= id == active;
     }
     active_found
+}
+
+fn valid_providers(value: &Value) -> bool {
+    if !exact_keys(value, &["type", "items"]) {
+        return false;
+    }
+    let Some(items) = value.get("items").and_then(Value::as_array) else {
+        return false;
+    };
+    if items.len() > crate::PROVIDER_IDS.len() {
+        return false;
+    }
+    let mut seen = Vec::new();
+    for item in items {
+        if !allowed_keys(
+            item,
+            &["id", "label", "available", "capabilities"],
+            &["version"],
+        ) {
+            return false;
+        }
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            return false;
+        };
+        if !valid_provider_id(id) || seen.contains(&id) {
+            return false;
+        }
+        if !item
+            .get("label")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty() && s.len() <= 64)
+        {
+            return false;
+        }
+        if !item.get("available").is_some_and(Value::is_boolean) {
+            return false;
+        }
+        if let Some(v) = item.get("version")
+            && !v.as_str().is_some_and(|s| s.len() <= 128)
+        {
+            return false;
+        }
+        let Some(caps) = item.get("capabilities") else {
+            return false;
+        };
+        if !exact_keys(caps, &["tools", "approval", "thinking", "resume"])
+            || ["tools", "approval", "thinking", "resume"]
+                .iter()
+                .any(|k| !caps.get(*k).is_some_and(Value::is_boolean))
+        {
+            return false;
+        }
+        seen.push(id);
+    }
+    true
 }
 
 fn valid_tool_frame(value: &Value) -> bool {
@@ -287,9 +393,16 @@ pub fn validate_agent_line(line: &str) -> Option<AgentAction> {
     let kind = value.get("type")?.as_str()?;
     let valid = match kind {
         "ready" => {
-            exact_keys(&value, &["type", "busy"])
+            allowed_keys(&value, &["type", "busy"], &["provider", "model"])
                 && value.get("busy").is_some_and(Value::is_boolean)
+                && value
+                    .get("provider")
+                    .is_none_or(|p| p.as_str().is_some_and(valid_provider_id))
+                && value
+                    .get("model")
+                    .is_none_or(|m| m.as_str().is_some_and(valid_model_id))
         }
+        "providers" => valid_providers(&value),
         "history" => valid_history(&value),
         "user" | "delta" | "thinking" => {
             exact_keys(&value, &["type", "text"])
@@ -330,6 +443,8 @@ mod tests {
             text: "hi".to_string(),
             tools: Some(true),
             auto_read: Some(true),
+            provider: None,
+            model: None,
         });
         assert!(ok.is_ok());
 
@@ -337,6 +452,8 @@ mod tests {
             text: "hi".to_string(),
             tools: Some(false),
             auto_read: Some(true),
+            provider: None,
+            model: None,
         });
         assert!(bad.is_err());
 
@@ -344,8 +461,127 @@ mod tests {
             text: "hi".to_string(),
             tools: None,
             auto_read: Some(true),
+            provider: None,
+            model: None,
         });
         assert!(bad_omitted.is_err());
+    }
+
+    #[test]
+    fn validates_multi_provider_commands_and_events() {
+        assert!(validate_command(ChatCommand::Providers).is_ok());
+        assert!(
+            validate_command(ChatCommand::Create {
+                title: "Codex 任务".to_string(),
+                provider: Some("codex".to_string()),
+                model: Some("o4-mini".to_string()),
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_command(ChatCommand::Create {
+                title: "Bad".to_string(),
+                provider: Some("unknown".to_string()),
+                model: None,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_command(ChatCommand::Send {
+                text: "hello".to_string(),
+                tools: None,
+                auto_read: None,
+                provider: Some("antigravity".to_string()),
+                model: Some("google/gemini-2.5-pro".to_string()),
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_command(ChatCommand::Send {
+                text: "hello".to_string(),
+                tools: None,
+                auto_read: None,
+                provider: Some("opencode".to_string()),
+                model: Some("bad model!".to_string()),
+            })
+            .is_err()
+        );
+        assert_eq!(
+            validate_agent_line(
+                &json!({"type": "ready", "busy": false, "provider": "codex", "model": "o4-mini"})
+                    .to_string()
+            ),
+            Some(AgentAction::Forward)
+        );
+        assert_eq!(
+            validate_agent_line(
+                &json!({"type": "ready", "busy": false, "provider": "nope"}).to_string()
+            ),
+            None
+        );
+        assert_eq!(
+            validate_agent_line(
+                &json!({
+                    "type": "providers",
+                    "items": [
+                        {
+                            "id": "claude",
+                            "label": "Claude Code",
+                            "available": true,
+                            "version": "2.1.0",
+                            "capabilities": {"tools": true, "approval": true, "thinking": true, "resume": true}
+                        },
+                        {
+                            "id": "opencode",
+                            "label": "OpenCode",
+                            "available": false,
+                            "capabilities": {"tools": true, "approval": false, "thinking": true, "resume": true}
+                        }
+                    ]
+                })
+                .to_string()
+            ),
+            Some(AgentAction::Forward)
+        );
+        assert_eq!(
+            validate_agent_line(
+                &json!({
+                    "type": "sessions",
+                    "active": "main",
+                    "items": [{"id": "main", "title": "默认对话", "provider": "claude", "model": "sonnet"}]
+                })
+                .to_string()
+            ),
+            Some(AgentAction::Forward)
+        );
+        assert_eq!(
+            validate_agent_line(
+                &json!({
+                    "type": "tool",
+                    "id": "0123456789abcdef0123456789abcdef",
+                    "name": "mcp.fs/read_file",
+                    "status": "running",
+                    "input": "{}",
+                    "output": ""
+                })
+                .to_string()
+            ),
+            Some(AgentAction::Forward)
+        );
+        assert_eq!(
+            validate_agent_line(
+                &json!({
+                    "type": "tool",
+                    "id": "0123456789abcdef0123456789abcdef",
+                    "name": "bad tool name!",
+                    "status": "running",
+                    "input": "{}",
+                    "output": ""
+                })
+                .to_string()
+            ),
+            None
+        );
     }
 
     #[test]

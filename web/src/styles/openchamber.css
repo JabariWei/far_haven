@@ -1,0 +1,893 @@
+@import "tailwindcss";
+@import "@xterm/xterm/css/xterm.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    color-scheme: light;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+
+    --oc-header-height: 44px;
+    --header-height: 44px;
+    --padding-scale: 1;
+    --oc-corners: 1;
+
+    /* Typography stacks — strictly local/system (CSP default-src 'self') */
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", "PingFang SC", monospace;
+    --font-serif: "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
+
+    /* Semantic typography scale from OpenChamber */
+    --text-markdown: 0.875rem;
+    --text-code: 0.75rem;
+    --text-ui-header: 0.875rem;
+    --text-ui-section: 0.9375rem;
+    --text-ui-label: 0.84375rem;
+    --text-meta: 0.78125rem;
+    --text-micro: 0.75rem;
+    --text-settings-page-title: 1.0625rem;
+    --ui-regular-font-weight: 400;
+
+    /* Scrollbars */
+    --oc-scrollbar-thumb: oklch(0.32 0.03 50 / 0.18);
+    --oc-scrollbar-thumb-hover: oklch(0.32 0.03 50 / 0.36);
+
+    /* Glass surfaces */
+    --oc-glass-blur: 22px;
+    --oc-glass-opacity: 52%;
+    --oc-glass-popover-opacity: 90%;
+    --oc-glass-tooltip-opacity: 92%;
+    --oc-glass-saturation: 1.24;
+
+    /* Flat tile tone steps */
+    --oc-tile-tone: 4%;
+    --oc-tile-inset-tone: 6%;
+    --oc-tile-hover-tone: 7%;
+
+    /* Default OpenChamber Light tokens (synced dynamically by themeStore.ts) */
+    --primary-base: #b35017;
+    --primary-foreground: #ffffff;
+    --primary-hover: #9a4310;
+    --primary-active: #85390c;
+    --primary-muted: #b3501780;
+
+    --surface-background: #fdfcfa;
+    --surface-foreground: #262521;
+    --surface-muted: #f7f6f4;
+    --surface-muted-foreground: #696960;
+    --surface-elevated: #f3f2f0;
+    --surface-subtle: #f0efec;
+    --surface-overlay: #39393420;
+
+    --interactive-border: #e5e1debf;
+    --interactive-border-hover: #cbc7c2;
+    --interactive-hover: #0000000a;
+    --interactive-active: #00000014;
+    --interactive-focus-ring: #b3501755;
+    --interactive-selection: #26252120;
+    --interactive-cursor: #393a34;
+
+    --status-error: #b7493f;
+    --status-warning: #886914;
+    --status-success: #517734;
+    --status-info: #2c6ebd;
+
+    --chat-user-message-background: #f3e9e3;
+    --chat-divider: #d8d5d0;
+    --chat-background: #fdfcfa;
+
+    --markdown-link: #2d7d8c;
+    --markdown-link-hover: #296aa3;
+    --markdown-inline-code: #32613c;
+    --markdown-inline-code-background: #ecebe7;
+    --markdown-blockquote: #6b6b63;
+    --markdown-blockquote-border: #d8d5d0;
+    --markdown-list-marker: #1e754f99;
+
+    --tools-border: #d8d5d073;
+    --tools-icon: #696960;
+    --tools-title: #262521;
+    --tools-description: #696960;
+    --tools-edit-added-background: #1f8a3625;
+    --tools-edit-removed-background: #c4413b25;
+
+    --syntax-background: #faf9f7;
+    --syntax-comment: #6c826c;
+    --syntax-keyword: #15764e;
+    --syntax-string: #c25f4b;
+    --syntax-number: #177b8f;
+    --syntax-function: #4e8b18;
+    --syntax-variable: #bb782a;
+    --syntax-type: #0e8294;
+    --syntax-operator: #b94d50;
+    --syntax-diff-added: #1f8a36;
+    --syntax-diff-removed: #c4413b;
+    --syntax-diff-modified: #2d7d8c;
+    --syntax-diff-added-background: #1f8a3625;
+    --syntax-diff-removed-background: #c4413b25;
+    --syntax-diff-modified-background: #2d7d8c20;
+
+    /* Three edge weights */
+    --oc-edge-muted: color-mix(in srgb, var(--interactive-border) 40%, transparent);
+    --oc-edge: color-mix(in srgb, var(--interactive-border) 70%, transparent);
+    --oc-edge-strong: var(--interactive-border);
+
+    /* OpenChamber elevation tokens */
+    --oc-elevation-ring: rgb(0 0 0 / 0.14);
+    --oc-elevation-button:
+      0 1px 1.5px 0 rgb(0 0 0 / 0.08),
+      0 0 0 0.5px rgb(0 0 0 / 0.14);
+    --oc-elevation-raised-shadow:
+      0 1px 2px -0.5px rgb(0 0 0 / 0.06),
+      0 4px 10px -2px rgb(0 0 0 / 0.07);
+    --oc-elevation-raised:
+      inset 0 1px 0 0 rgb(255 255 255 / 0.7),
+      0 0 0 0.5px var(--oc-elevation-ring),
+      var(--oc-elevation-raised-shadow);
+    --oc-elevation-floating:
+      inset 0 1px 0 0 rgb(255 255 255 / 0.7),
+      0 0 0 0.5px var(--oc-elevation-ring),
+      0 1px 2px -0.5px rgb(0 0 0 / 0.08),
+      0 4px 10px -2px rgb(0 0 0 / 0.11),
+      0 14px 28px -6px rgb(0 0 0 / 0.12);
+
+    /* OpenChamber motion springs */
+    --oc-motion-popup-duration: 251ms;
+    --oc-motion-popup-easing: linear(0, 0.0186, 0.0657, 0.1307, 0.2056, 0.2848, 0.364, 0.4406, 0.5127, 0.5791, 0.6394, 0.6933, 0.741, 0.7828, 0.819, 0.8501, 0.8767, 0.8992, 0.9182, 0.9341, 0.9473, 0.9581, 0.9671, 0.9743, 0.9802, 0.9849, 0.9887, 0.9917, 0.994, 0.9958, 0.9972, 0.9982, 1);
+    --oc-motion-popup-exit-duration: 110ms;
+    --oc-motion-layout-duration: 294ms;
+    --oc-motion-layout-easing: linear(0, 0.0344, 0.1145, 0.2151, 0.3209, 0.423, 0.5166, 0.5995, 0.6712, 0.7322, 0.7832, 0.8255, 0.8602, 0.8885, 0.9114, 0.9298, 0.9445, 0.9563, 0.9657, 0.9731, 0.9789, 0.9835, 0.9872, 0.99, 0.9922, 0.994, 0.9953, 0.9964, 0.9972, 0.9978, 0.9983, 0.9987, 1);
+
+    --radius: calc(0.5625rem * var(--oc-corners, 1));
+    --oc-text-selection: var(--interactive-selection);
+
+    /* FarHaven Login immersive scene tokens (day) */
+    --login-scrim:
+      radial-gradient(ellipse 48% 46% at 20% 39%, rgba(5, 15, 40, 0.62) 0%, rgba(5, 15, 40, 0.6) 30%, rgba(6, 18, 46, 0.52) 52%, rgba(7, 22, 52, 0.4) 68%, rgba(7, 22, 52, 0.2) 82%, rgba(8, 24, 56, 0.05) 94%, rgba(8, 24, 56, 0) 100%),
+      linear-gradient(90deg, rgba(5, 15, 40, 0.32) 0%, rgba(6, 18, 46, 0.28) 24%, rgba(7, 22, 52, 0.24) 40%, rgba(8, 24, 56, 0.18) 50%, rgba(8, 24, 56, 0.08) 60%, rgba(8, 24, 56, 0) 68%),
+      linear-gradient(180deg, rgba(4, 12, 34, 0.44) 0px, rgba(4, 12, 34, 0.22) 60px, rgba(4, 12, 34, 0) 136px);
+    --login-scrim-narrow:
+      linear-gradient(180deg, rgba(4, 13, 36, 0.64) 0%, rgba(5, 15, 40, 0.66) 18%, rgba(5, 16, 42, 0.6) 42%, rgba(5, 16, 42, 0.42) 60%, rgba(5, 16, 42, 0.16) 78%, rgba(5, 16, 42, 0) 94%);
+    --login-copy-aura:
+      radial-gradient(ellipse 50% 50% at 50% 50%, rgba(5, 15, 40, 0.2) 0%, rgba(5, 15, 40, 0.2) 55%, rgba(6, 18, 46, 0.19) 72%, rgba(6, 18, 46, 0.09) 86%, rgba(6, 18, 46, 0) 100%);
+    --login-slogan-ink: #fff7e8;
+    --login-slogan-gold: #ffe1a6;
+    --login-lead-ink: rgba(255, 244, 226, 0.93);
+    --login-title-shadow: 0 2px 24px rgba(3, 10, 28, 0.46), 0 1px 3px rgba(3, 10, 28, 0.32);
+    --login-lead-shadow: 0 1px 12px rgba(3, 10, 28, 0.42);
+    --login-topbar-ink: #fff7e8;
+    --login-topbar-shadow: 0 1px 12px rgba(3, 10, 28, 0.48);
+    --login-toggle-bg: rgba(9, 24, 56, 0.34);
+    --login-toggle-bg-hover: rgba(9, 24, 56, 0.5);
+    --login-toggle-border: rgba(255, 255, 255, 0.42);
+    --login-toggle-ink: #fffaf0;
+    --login-toggle-shadow: 0 8px 24px rgba(3, 10, 28, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    --login-toggle-focus: rgba(255, 225, 166, 0.92);
+    --login-card-bg: rgba(255, 250, 241, 0.93);
+    --login-card-border: rgba(255, 255, 255, 0.84);
+    --login-card-shadow:
+      0 28px 72px rgba(8, 26, 62, 0.32),
+      0 10px 28px rgba(8, 25, 58, 0.18),
+      inset 0 1px 0 rgba(255, 255, 255, 0.94);
+    --login-card-backdrop: blur(20px) saturate(125%);
+    --login-card-ink: #1f2b4a;
+    --login-card-muted: #4d5a78;
+    --login-error-text: #b42318;
+    --login-field-bg: rgba(255, 255, 255, 0.78);
+    --login-field-border: rgba(31, 43, 74, 0.24);
+    --login-field-border-hover: rgba(179, 80, 23, 0.58);
+    --login-field-placeholder: #55627f;
+    --login-focus-border: var(--primary-base);
+    --login-focus-ring: color-mix(in srgb, var(--primary-base) 22%, transparent);
+    --login-submit-bg: var(--primary-base);
+    --login-submit-bg-hover: var(--primary-hover);
+    --login-submit-bg-active: var(--primary-active);
+    --login-submit-text: #ffffff;
+    --login-submit-shadow: 0 10px 22px color-mix(in srgb, var(--primary-base) 30%, transparent);
+    --login-slogan-size: clamp(34px, 3.4vw, 50px);
+    --login-lead-size: clamp(15px, 1.2vw, 17px);
+  }
+
+  .dark {
+    color-scheme: dark;
+    --oc-scrollbar-thumb: oklch(0.85 0.01 80 / 0.16);
+    --oc-scrollbar-thumb-hover: oklch(0.85 0.01 80 / 0.32);
+
+    --oc-tile-tone: 3%;
+    --oc-tile-inset-tone: 4.5%;
+    --oc-tile-hover-tone: 5.5%;
+
+    --oc-elevation-ring: rgb(255 255 255 / 0.08);
+    --oc-elevation-button:
+      inset 0 1px 0 0 rgb(255 255 255 / 0.04),
+      inset 0 0 0 0.5px var(--oc-elevation-ring),
+      0 0 0 0.5px rgb(0 0 0 / 0.55),
+      0 1px 2px 0 rgb(0 0 0 / 0.4);
+    --oc-elevation-raised-shadow:
+      0 2px 4px 0 rgb(0 0 0 / 0.25),
+      0 1px 2px 0 rgb(0 0 0 / 0.25);
+    --oc-elevation-raised:
+      inset 0 1px 0 0 rgb(255 255 255 / 0.04),
+      inset 0 0 0 0.5px var(--oc-elevation-ring),
+      0 0 0 0.5px rgb(0 0 0 / 0.55),
+      var(--oc-elevation-raised-shadow);
+    --oc-elevation-floating:
+      inset 0 1px 0 0 rgb(255 255 255 / 0.04),
+      inset 0 0 0 0.5px var(--oc-elevation-ring),
+      0 0 0 0.5px rgb(0 0 0 / 0.55),
+      0 8px 16px 0 rgb(0 0 0 / 0.25),
+      0 4px 8px 0 rgb(0 0 0 / 0.25);
+    --oc-glass-blur: 26px;
+    --oc-glass-opacity: 50%;
+    --oc-glass-popover-opacity: 92%;
+    --oc-glass-tooltip-opacity: 94%;
+    --oc-glass-saturation: 1.16;
+
+    /* Login immersive scene tokens (night) */
+    --login-scrim:
+      linear-gradient(90deg, rgba(2, 8, 24, 0.46) 0%, rgba(3, 10, 28, 0.38) 24%, rgba(3, 10, 28, 0.28) 40%, rgba(4, 12, 32, 0.16) 52%, rgba(4, 12, 32, 0.05) 61%, rgba(4, 12, 32, 0) 68%),
+      linear-gradient(180deg, rgba(2, 7, 22, 0.6) 0px, rgba(2, 7, 22, 0.52) 60px, rgba(2, 7, 22, 0) 128px);
+    --login-scrim-narrow:
+      linear-gradient(180deg, rgba(2, 7, 22, 0.6) 0px, rgba(2, 7, 22, 0.52) 60px, rgba(2, 7, 22, 0) 128px),
+      linear-gradient(180deg, rgba(2, 8, 24, 0.38) 0%, rgba(3, 10, 28, 0.34) 20%, rgba(3, 10, 28, 0.24) 46%, rgba(3, 10, 28, 0.12) 68%, rgba(3, 10, 28, 0) 92%);
+    --login-copy-aura:
+      radial-gradient(ellipse 50% 50% at 50% 50%, rgba(2, 6, 20, 0.52) 0%, rgba(2, 6, 20, 0.51) 55%, rgba(2, 6, 20, 0.5) 72%, rgba(2, 6, 20, 0.24) 86%, rgba(2, 6, 20, 0) 100%);
+    --login-slogan-ink: #fbf5e7;
+    --login-slogan-gold: #f4d38e;
+    --login-lead-ink: rgba(244, 238, 225, 0.94);
+    --login-title-shadow: 0 2px 24px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.36);
+    --login-lead-shadow: 0 1px 12px rgba(0, 0, 0, 0.46);
+    --login-topbar-ink: #fbf5e7;
+    --login-topbar-shadow: 0 1px 12px rgba(0, 0, 0, 0.5);
+    --login-toggle-bg: rgba(12, 20, 46, 0.42);
+    --login-toggle-bg-hover: rgba(18, 28, 62, 0.58);
+    --login-toggle-border: rgba(198, 212, 255, 0.34);
+    --login-toggle-ink: #f8f4e8;
+    --login-toggle-shadow: 0 8px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    --login-toggle-focus: rgba(244, 211, 142, 0.92);
+    --login-card-bg: rgba(12, 16, 28, 0.8);
+    --login-card-border: rgba(235, 231, 220, 0.14);
+    --login-card-shadow:
+      0 28px 72px rgba(0, 0, 0, 0.54),
+      0 10px 28px rgba(0, 0, 0, 0.42),
+      inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    --login-card-ink: #f5f2e8;
+    --login-card-muted: #b9c3de;
+    --login-error-text: #ff9c92;
+    --login-field-bg: rgba(6, 10, 22, 0.52);
+    --login-field-border: rgba(235, 231, 220, 0.18);
+    --login-field-border-hover: color-mix(in srgb, var(--primary-base) 65%, white 10%);
+    --login-field-placeholder: #9ca5b8;
+    --login-focus-border: var(--primary-base);
+    --login-focus-ring: color-mix(in srgb, var(--primary-base) 28%, transparent);
+    --login-submit-shadow: 0 10px 24px rgba(0, 0, 0, 0.38);
+  }
+
+  * {
+    border-color: var(--interactive-border);
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background-color: var(--surface-background);
+    color: var(--surface-foreground);
+    font-family: var(--font-sans);
+    font-weight: var(--ui-regular-font-weight);
+  }
+
+  ::selection {
+    background: var(--oc-text-selection);
+  }
+
+  kbd {
+    font-family: inherit;
+  }
+}
+
+@layer components {
+  .typography-markdown {
+    font-size: var(--text-markdown);
+  }
+
+  .typography-code {
+    font-size: var(--text-code);
+    font-family: var(--font-mono);
+  }
+
+  .typography-ui-header {
+    font-size: var(--text-ui-header);
+    line-height: 1.45;
+  }
+
+  .typography-ui-section {
+    font-size: var(--text-ui-section);
+    line-height: 1.45;
+  }
+
+  .typography-ui-label {
+    font-size: var(--text-ui-label);
+    line-height: 1.45;
+  }
+
+  .typography-meta {
+    font-size: var(--text-meta);
+    line-height: 1.45;
+  }
+
+  .typography-micro {
+    font-size: var(--text-micro);
+    line-height: 1.45;
+  }
+
+  /* OpenChamber recessed tray & floating-card workspace architecture */
+  .oc-workspace {
+    --oc-shell-default: color-mix(in srgb, var(--surface-foreground) 4.5%, var(--surface-background));
+    --oc-shell-base: var(--oc-shell-default);
+    background: var(--oc-shell-base);
+  }
+
+  .dark .oc-workspace {
+    --oc-shell-default: var(--surface-muted);
+  }
+
+  .oc-workspace-panel {
+    border-radius: calc(12px * var(--oc-corners, 1));
+  }
+
+  .oc-chat-frame,
+  .oc-panel-edge {
+    position: relative;
+    background-color: var(--surface-background);
+    box-shadow: var(--oc-elevation-raised-shadow);
+    isolation: isolate;
+    overflow: hidden;
+  }
+
+  .dark .oc-chat-frame,
+  .dark .oc-panel-edge {
+    background-color: color-mix(in srgb, var(--surface-foreground) 1.5%, var(--surface-background));
+  }
+
+  .oc-chat-frame::after,
+  .oc-panel-edge::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 40;
+    border-radius: inherit;
+    pointer-events: none;
+    box-shadow: inset 0 0 0 0.5px var(--oc-elevation-ring);
+  }
+
+  .dark .oc-chat-frame::after,
+  .dark .oc-panel-edge::after {
+    box-shadow:
+      inset 0 1px 0 0 rgb(255 255 255 / 0.055),
+      inset 0 0 0 0.5px var(--oc-elevation-ring);
+  }
+
+  .oc-composer-sheen {
+    background-color: var(--surface-elevated);
+    box-shadow: var(--oc-elevation-raised);
+  }
+
+  .dark .oc-composer-sheen {
+    background-image: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--foreground, var(--surface-foreground)) 2%, transparent),
+      transparent 52%
+    );
+  }
+
+  .oc-quiet-icon {
+    color: var(--surface-muted-foreground);
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .oc-quiet-icon:hover {
+    background-color: var(--interactive-hover);
+    color: var(--surface-foreground);
+  }
+
+  .oc-quiet-icon[data-active="true"] {
+    background-color: var(--interactive-active);
+    color: var(--surface-foreground);
+  }
+
+  /* OpenChamber Glass & Elevation Surfaces */
+  .oc-glass-popover {
+    background: color-mix(in srgb, var(--surface-elevated) var(--oc-glass-popover-opacity), transparent);
+    backdrop-filter: blur(var(--oc-glass-blur)) saturate(var(--oc-glass-saturation));
+    -webkit-backdrop-filter: blur(var(--oc-glass-blur)) saturate(var(--oc-glass-saturation));
+    box-shadow: var(--oc-elevation-floating);
+    border-radius: calc(0.625rem * var(--oc-corners, 1));
+    animation: oc-popup-in var(--oc-motion-popup-duration) var(--oc-motion-popup-easing);
+  }
+
+  .oc-raised-surface {
+    background: var(--surface-elevated);
+    box-shadow: var(--oc-elevation-raised);
+    border-radius: calc(0.625rem * var(--oc-corners, 1));
+  }
+
+  .oc-tile {
+    background: color-mix(in srgb, var(--surface-foreground) var(--oc-tile-tone), var(--surface-background));
+    border: 1px solid var(--oc-edge-muted);
+    border-radius: calc(0.5rem * var(--oc-corners, 1));
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .oc-tile:hover {
+    background: color-mix(in srgb, var(--surface-foreground) var(--oc-tile-hover-tone), var(--surface-background));
+    border-color: var(--oc-edge);
+  }
+
+  .oc-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    height: 30px;
+    padding: 0 0.625rem;
+    font-size: var(--text-meta);
+    font-weight: 500;
+    line-height: 1;
+    border-radius: calc(0.4375rem * var(--oc-corners, 1));
+    border: 1px solid var(--oc-edge);
+    background: var(--surface-background);
+    color: var(--surface-foreground);
+    box-shadow: var(--oc-elevation-button);
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+    white-space: nowrap;
+  }
+
+  .oc-button:hover:not(:disabled) {
+    background: var(--interactive-hover);
+    border-color: var(--interactive-border-hover);
+  }
+
+  .oc-button:focus-visible {
+    outline: 2px solid var(--interactive-focus-ring);
+    outline-offset: 1px;
+  }
+
+  .oc-button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .oc-button-primary {
+    background: var(--primary-base);
+    color: var(--primary-foreground);
+    border-color: transparent;
+  }
+
+  .oc-button-primary:hover:not(:disabled) {
+    background: var(--primary-hover);
+    border-color: transparent;
+  }
+
+  .oc-button-primary:disabled {
+    background: color-mix(in srgb, var(--surface-foreground) 10%, var(--surface-elevated));
+    color: color-mix(in srgb, var(--surface-foreground) 55%, transparent);
+    border-color: var(--oc-edge);
+    box-shadow: none;
+    opacity: 1;
+  }
+
+  .oc-button-danger {
+    background: color-mix(in srgb, var(--status-error) 12%, transparent);
+    color: var(--status-error);
+    border-color: color-mix(in srgb, var(--status-error) 30%, transparent);
+    box-shadow: none;
+  }
+
+  .oc-button-danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--status-error) 20%, transparent);
+    border-color: color-mix(in srgb, var(--status-error) 45%, transparent);
+  }
+
+  .oc-hairline-divider {
+    height: 1px;
+    background: var(--oc-edge-muted);
+    border: 0;
+  }
+
+  /* OpenChamber subtle scrollbars */
+  .oc-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--oc-scrollbar-thumb) transparent;
+  }
+
+  .oc-scroll::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  .oc-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .oc-scroll::-webkit-scrollbar-thumb {
+    background-color: var(--oc-scrollbar-thumb);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+
+  .oc-scroll::-webkit-scrollbar-thumb:hover {
+    background-color: var(--oc-scrollbar-thumb-hover);
+  }
+
+  /* Diff highlight lines */
+  .oc-diff-line-add {
+    background: var(--syntax-diff-added-background);
+    color: var(--surface-foreground);
+  }
+
+  .oc-diff-line-add .oc-diff-sign {
+    color: var(--syntax-diff-added);
+  }
+
+  .oc-diff-line-remove {
+    background: var(--syntax-diff-removed-background);
+    color: var(--surface-foreground);
+  }
+
+  .oc-diff-line-remove .oc-diff-sign {
+    color: var(--syntax-diff-removed);
+  }
+
+  .oc-diff-line-hunk {
+    background: var(--syntax-diff-modified-background);
+    color: var(--syntax-diff-modified);
+  }
+
+  .oc-diff-line-meta {
+    color: var(--surface-muted-foreground);
+    background: var(--surface-muted);
+  }
+
+  /* Prose / Markdown styles */
+  .oc-prose {
+    font-size: var(--text-markdown);
+    line-height: 1.65;
+    color: var(--surface-foreground);
+    overflow-wrap: anywhere;
+  }
+
+  .oc-prose a {
+    color: var(--markdown-link);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .oc-prose a:hover {
+    color: var(--markdown-link-hover);
+  }
+
+  .oc-prose code:not(pre code) {
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+    color: var(--markdown-inline-code);
+    background: var(--markdown-inline-code-background);
+    padding: 0.125rem 0.35rem;
+    border-radius: calc(0.25rem * var(--oc-corners, 1));
+  }
+
+  .oc-prose pre {
+    font-family: var(--font-mono);
+    font-size: var(--text-code);
+    background: var(--syntax-background);
+    border: 1px solid var(--oc-edge);
+    border-radius: calc(0.5rem * var(--oc-corners, 1));
+    padding: 0.75rem 0.875rem;
+    overflow-x: auto;
+  }
+
+  .oc-prose blockquote {
+    color: var(--markdown-blockquote);
+    border-left: 2px solid var(--markdown-blockquote-border);
+    padding-left: 0.875rem;
+    margin: 0.75rem 0;
+  }
+
+  .oc-prose ul,
+  .oc-prose ol {
+    padding-left: 1.5rem;
+    margin: 0.5rem 0;
+  }
+
+  .oc-prose li::marker {
+    color: var(--markdown-list-marker);
+  }
+
+  .oc-prose hr {
+    border: 0;
+    border-top: 1px solid var(--chat-divider);
+    margin: 1rem 0;
+  }
+}
+
+/* Global scrollbar fallback matching OpenChamber */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--oc-scrollbar-thumb) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--oc-scrollbar-thumb);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--oc-scrollbar-thumb-hover);
+}
+
+@keyframes oc-popup-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (max-width: 1023px) {
+  :root {
+    --login-slogan-size: clamp(28px, 5.2vw, 38px);
+    --login-lead-size: 14px;
+  }
+}
+
+@media (min-width: 640px) and (max-width: 1023px) and (orientation: landscape) {
+  :root {
+    --login-slogan-size: clamp(26px, 3.5vw, 32px);
+    --login-lead-size: 13px;
+  }
+}
+
+@media (max-width: 639px) and (max-height: 500px) {
+  :root {
+    --login-slogan-size: 26px;
+    --login-lead-size: 13px;
+  }
+}
+
+/* Isles fallback background & stage geometry (matches original ServerArt.vue) */
+.server-art.is-night {
+  background-color: #081231;
+}
+
+.server-art.is-day {
+  background-color: #79b9ea;
+}
+
+.server-art .isles-stage {
+  position: absolute;
+  inset: 0;
+  transform: translate3d(0, 0, 0) scale(1.035);
+  transform-origin: 50% 50%;
+  will-change: transform;
+}
+
+.server-art .plate,
+.server-art .fx {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.server-art .plate {
+  max-width: none;
+  max-height: none;
+  object-fit: cover;
+  object-position: var(--ipx, 50%) var(--ipy, 30%);
+  opacity: 0;
+  will-change: opacity;
+}
+
+.server-art .plate.plate-initial {
+  opacity: 1;
+}
+
+/* Login responsive layout */
+.fh-login::before {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  content: '';
+  background: var(--login-scrim);
+}
+
+.fh-login-copy::before {
+  position: absolute;
+  inset: -90% -35%;
+  z-index: 0;
+  pointer-events: none;
+  content: '';
+  background: var(--login-copy-aura);
+}
+
+.fh-login-stage {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(360px, 28vw, 390px);
+  column-gap: clamp(24px, 4vw, 64px);
+  align-items: start;
+  width: min(1240px, calc(100% - clamp(96px, 12vw, 200px)));
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: 0 0 32px;
+}
+
+.fh-login-copy {
+  margin-top: calc(44dvh - var(--login-slogan-size) * 1.38 - var(--login-lead-size) * 1.65 - 12px);
+}
+
+.fh-login-card {
+  margin-top: clamp(88px, 48dvh, calc(100dvh - 320px - 32px));
+}
+
+@media (max-width: 1023px) {
+  .fh-login::before {
+    background: var(--login-scrim-narrow);
+  }
+  .fh-login-copy::before {
+    inset: -55% -35%;
+  }
+  .fh-login-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+    max-width: 430px;
+    padding: 92px 20px 28px;
+  }
+  .fh-login-copy {
+    margin-top: 0;
+    width: 100%;
+    max-width: 390px;
+  }
+  .fh-login-card {
+    margin-top: 24px;
+    width: 100%;
+    max-width: 390px;
+  }
+}
+
+/* xterm helper textarea iOS zoom guard */
+.xterm-helper-textarea {
+  font-size: 16px !important;
+}
+
+/* cmdk popover styling */
+[cmdk-group-heading] {
+  padding: 0.375rem 0.625rem 0.25rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--surface-muted-foreground);
+}
+
+[cmdk-item] {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4375rem 0.625rem;
+  border-radius: calc(0.375rem * var(--oc-corners, 1));
+  font-size: var(--text-meta);
+  color: var(--surface-foreground);
+  cursor: pointer;
+  user-select: none;
+}
+
+[cmdk-item][data-selected="true"] {
+  background: var(--interactive-selection);
+  color: var(--surface-foreground);
+}
+
+/* OpenChamber-style shimmer text for live WorkingStatusPill */
+@keyframes oc-shimmer {
+  0% {
+    background-position: 200% center;
+  }
+  100% {
+    background-position: -200% center;
+  }
+}
+
+.oc-shimmer-text {
+  background: linear-gradient(
+    90deg,
+    var(--surface-muted-foreground) 0%,
+    var(--surface-foreground) 45%,
+    var(--surface-muted-foreground) 90%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: oc-shimmer 2.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oc-shimmer-text {
+    animation: none;
+    background: none;
+    color: var(--surface-muted-foreground);
+  }
+}
+
+/* OpenChamber-style animated busy dots for streaming reasoning */
+@keyframes oc-dot-pulse {
+  0%, 80%, 100% {
+    opacity: 0.28;
+    transform: scale(0.85);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.oc-busy-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+}
+
+.oc-busy-dots > span {
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 9999px;
+  background-color: currentColor;
+  animation: oc-dot-pulse 1.2s ease-in-out infinite;
+}
+
+.oc-busy-dots > span:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.oc-busy-dots > span:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+/* Keep KaTeX formulas clean inside chat bubbles */
+.oc-math-block {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.5rem 0.25rem;
+}
+
+.oc-math-block .katex-display {
+  margin: 0.25rem 0;
+}

@@ -303,3 +303,56 @@ test('stage 2 supports auto_read send, thinking events, usage, and rich history'
     null
   )
 })
+
+test('multi-provider protocol supports providers, session metadata, and dynamic tool names', () => {
+  assert.deepEqual(parseMenuCommand({ type: 'providers' }), { type: 'providers' })
+  assert.deepEqual(
+    parseMenuCommand({ type: 'create', title: 'Codex 会话', provider: 'codex', model: 'o4-mini' }),
+    { type: 'create', title: 'Codex 会话', provider: 'codex', model: 'o4-mini' }
+  )
+  assert.equal(parseMenuCommand({ type: 'create', title: 'bad', provider: 'unknown' }), null)
+  assert.deepEqual(
+    sendPayload('hello', true, false, 'opencode', 'anthropic/claude-sonnet-4'),
+    { type: 'send', text: 'hello', tools: true, provider: 'opencode', model: 'anthropic/claude-sonnet-4' }
+  )
+  assert.deepEqual(
+    parseServerEvent({ type: 'ready', busy: false, provider: 'antigravity', model: 'gemini-4-neon' }),
+    { type: 'ready', busy: false, provider: 'antigravity', model: 'gemini-4-neon' }
+  )
+  assert.equal(parseServerEvent({ type: 'ready', busy: false, provider: 'invalid' }), null)
+  const providersEvent = {
+    type: 'providers',
+    items: [
+      {
+        id: 'claude',
+        label: 'Claude Code',
+        available: true,
+        version: '2.1.0',
+        capabilities: { tools: true, approval: true, thinking: true, resume: true }
+      },
+      {
+        id: 'codex',
+        label: 'Codex',
+        available: true,
+        capabilities: { tools: true, approval: false, thinking: true, resume: true }
+      }
+    ]
+  }
+  assert.deepEqual(parseServerEvent(providersEvent), providersEvent)
+  const sessionsWithProvider = {
+    type: 'sessions',
+    active: 'main',
+    items: [{ id: 'main', title: '主会话', provider: 'claude', model: 'sonnet' }]
+  }
+  assert.deepEqual(parseServerEvent(sessionsWithProvider), sessionsWithProvider)
+  const customToolHist = parseServerEvent({
+    type: 'history',
+    role: 'assistant',
+    text: 'ok',
+    tools: [{ name: 'mcp.fs/read_file', status: 'success' }]
+  })
+  assert.equal(customToolHist?.type, 'history')
+  if (customToolHist?.type === 'history') {
+    assert.deepEqual(customToolHist.tools, [{ name: 'mcp.fs/read_file', status: 'success' }])
+  }
+})

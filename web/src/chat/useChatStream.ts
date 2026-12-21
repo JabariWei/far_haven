@@ -1,13 +1,16 @@
-import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
-import { useServer } from '../store'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useServerStore } from '@/store/serverStore'
 import {
+  PROVIDER_LABELS,
   decisionPayload,
-  parseMenuCommand,
+  isModelId,
+  isProviderId,
   parseServerEvent,
   parseToolDecision,
   sendPayload,
   type HistoryTool,
-  type MenuCommand,
+  type ProviderId,
+  type ProviderInfo,
   type Role,
   type ServerEvent,
   type SessionItem,
@@ -23,6 +26,8 @@ export interface QueuedPrompt {
   id: string
   text: string
   mode: ChatMode
+  provider: ProviderId
+  model?: string
   createdAt: number
 }
 
@@ -44,12 +49,14 @@ const BACKOFF_VISIBLE_MS = [1000, 2000, 4000, 5000]
 const BACKOFF_HIDDEN_MS = 30000
 
 const STATE_LABELS: Record<ConnState, string> = {
-  connecting: '连接中',
+  connecting: '连接中…',
   ready: '已连接',
   offline: '已断开',
   error: '连接异常',
-  unauthorized: '登录已失效'
+  unauthorized: '登录已过期'
 }
+
+const DEFAULT_PROVIDER: ProviderId = 'claude'
 
 function isTerminalTool(status: ToolSnapshot['status']): boolean {
   return status === 'success' || status === 'failed' || status === 'denied'
@@ -77,14 +84,26 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
-function readMode(instance: string): ChatMode {
-  if (!instance) return 'chat'
-  return readStorage(`chat-mode:${instance}`) === 'tool' ? 'tool' : 'chat'
+function readToolsEnabled(instance: string): boolean {
+  if (!instance) return false
+  return readStorage(`chat-mode:${instance}`) === 'tool'
 }
 
 function readAutoRead(instance: string): boolean {
   if (!instance) return false
   return readStorage(`chat-auto-read:${instance}`) === '1'
+}
+
+function readSavedProvider(instance: string): ProviderId {
+  if (!instance) return DEFAULT_PROVIDER
+  const raw = readStorage(`chat-provider:${instance}`)
+  return isProviderId(raw) ? raw : DEFAULT_PROVIDER
+}
+
+function readSavedModel(instance: string): string {
+  if (!instance) return ''
+  const raw = readStorage(`chat-model:${instance}`)
+  return isModelId(raw) ? raw : ''
 }
 
 function readPromptHistory(instance: string): string[] {
@@ -94,273 +113,468 @@ function readPromptHistory(instance: string): string[] {
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
-    return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, MAX_PROMPT_HISTORY)
+    return parsed
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .slice(0, MAX_PROMPT_HISTORY)
   } catch {
     return []
   }
 }
 
-export function useChatStream(instanceName: Ref<string>) {
-  const server = useServer()
-  const encoder = new TextEncoder()
+function sumUsage(turns: readonly ChatTurn[]): UsageStats {
+  let duration_ms = 0
+  let input_tokens = 0
+  let output_tokens = 0
+  let cache_read_tokens = 0
+  let cost_usd = 0
+  let hasDuration = false
+  let hasIn = false
+  let hasOut = false
+  let hasCache = false
+  let hasCost = false
 
-  const state = ref<ConnState>('connecting')
-  const note = ref('')
-  const chatError = ref('')
-  const turns = ref<ChatTurn[]>([])
-  const streamingKey = ref<string | null>(null)
-  const pendingEcho = ref<string | null>(null)
-  const turnActive = ref(false)
-  const remoteBusy = ref(false)
-  const cancelling = ref(false)
-  const toolTurn = ref(false)
-  const mode = ref<ChatMode>(readMode(instanceName.value))
-  const autoRead = ref<boolean>(readAutoRead(instanceName.value))
-  const draft = ref('')
-  const decisions = ref<Record<string, boolean>>({})
-  const sessions = ref<SessionItem[]>([])
-  const activeSession = ref('')
-  const sessionLoading = ref(true)
-  const menuPending = ref(false)
-  const menuError = ref('')
-  const resetting = ref(false)
-  const resetError = ref('')
-  const queue = ref<QueuedPrompt[]>([])
-  const promptHistory = ref<string[]>(readPromptHistory(instanceName.value))
-  const reconnectAttempt = ref(0)
-  const contentTick = ref(0)
-  const contentInstant = ref(false)
-  const resetTick = ref(0)
-
-  let socket: WebSocket | null = null
-  let socketName = ''
-  let seq = 0
-  let itemSeq = 0
-  let unmounted = false
-  let gotReady = false
-  let history: HistoryItem[] = []
-  let activeTurnId: string | null = null
-  let activeTextKey: string | null = null
-  let activeThinkingKey: string | null = null
-  let drafts = new Map<string, string>()
-  let serverActive = ''
-  let awaitingInitialSessions = false
-  let reloadingSession = false
-  let selectedGotReady = false
-  let selectedGotSessions = false
-  let autoSelectPending = false
-  let pendingDeleteId: string | null = null
-  let deltaBuffer = ''
-  let deltaTimer: number | null = null
-  let lastDeltaFlushAt = 0
-  let thinkingBuffer = ''
-  let thinkingTimer: number | null = null
-  let lastThinkingFlushAt = 0
-  let reconnectTimer: number | null = null
-  let resetSuccessCallback: (() => void) | null = null
-
-  const bumpContent = (instant = false) => {
-    contentInstant.value = instant
-    contentTick.value += 1
-  }
-
-  const clearReconnectTimer = () => {
-    if (reconnectTimer !== null) {
-      window.clearTimeout(reconnectTimer)
-      reconnectTimer = null
+  for (const turn of turns) {
+    const u = turn.usage
+    if (!u) continue
+    if (typeof u.duration_ms === 'number') {
+      duration_ms += u.duration_ms
+      hasDuration = true
+    }
+    if (typeof u.input_tokens === 'number') {
+      input_tokens += u.input_tokens
+      hasIn = true
+    }
+    if (typeof u.output_tokens === 'number') {
+      output_tokens += u.output_tokens
+      hasOut = true
+    }
+    if (typeof u.cache_read_tokens === 'number') {
+      cache_read_tokens += u.cache_read_tokens
+      hasCache = true
+    }
+    if (typeof u.cost_usd === 'number') {
+      cost_usd += u.cost_usd
+      hasCost = true
     }
   }
 
-  const clearDeltaTimer = () => {
-    if (deltaTimer !== null) {
-      window.clearTimeout(deltaTimer)
-      deltaTimer = null
-    }
+  return {
+    ...(hasDuration ? { duration_ms } : {}),
+    ...(hasIn ? { input_tokens } : {}),
+    ...(hasOut ? { output_tokens } : {}),
+    ...(hasCache ? { cache_read_tokens } : {}),
+    ...(hasCost ? { cost_usd } : {})
   }
+}
 
-  const clearThinkingTimer = () => {
-    if (thinkingTimer !== null) {
-      window.clearTimeout(thinkingTimer)
-      thinkingTimer = null
+export function useChatStream(instanceName: string) {
+  const sessionToken = useServerStore((s) => s.session)
+  const encoderRef = useRef<TextEncoder | null>(null)
+  if (!encoderRef.current) encoderRef.current = new TextEncoder()
+
+  const [connState, setConnState] = useState<ConnState>('connecting')
+  const [note, setNote] = useState('')
+  const [chatError, setChatError] = useState('')
+  const [turns, setTurns] = useState<ChatTurn[]>([])
+  const [streamingKey, setStreamingKey] = useState<string | null>(null)
+  const [pendingEcho, setPendingEcho] = useState<string | null>(null)
+  const [turnActive, setTurnActive] = useState(false)
+  const [remoteBusy, setRemoteBusy] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const [toolTurn, setToolTurn] = useState(false)
+
+  const [providers, setProviders] = useState<ProviderInfo[]>([])
+  const [activeProvider, setActiveProvider] = useState<ProviderId>(() => readSavedProvider(instanceName))
+  const [activeModel, setActiveModel] = useState<string>(() => readSavedModel(instanceName))
+
+  const [toolsEnabled, setToolsEnabledState] = useState<boolean>(() => readToolsEnabled(instanceName))
+  const [autoReadEnabled, setAutoReadEnabledState] = useState<boolean>(() => readAutoRead(instanceName))
+  const [draft, setDraft] = useState('')
+  const [decisions, setDecisions] = useState<Record<string, boolean>>({})
+  const [sessions, setSessions] = useState<SessionItem[]>([])
+  const [activeSessionId, setActiveSessionId] = useState('')
+  const [sessionLoading, setSessionLoading] = useState(true)
+  const [menuPending, setMenuPending] = useState(false)
+  const [menuError, setMenuError] = useState('')
+  const [resetting, setResetting] = useState(false)
+  const [resetError, setResetError] = useState('')
+  const [queuedMessages, setQueuedMessages] = useState<QueuedPrompt[]>([])
+  const [promptHistory, setPromptHistory] = useState<string[]>(() => readPromptHistory(instanceName))
+  const [contentTick, setContentTick] = useState(0)
+  const [contentInstant, setContentInstant] = useState(false)
+  const [resetTick, setResetTick] = useState(0)
+
+  // Mutable refs for socket callbacks (avoid stale closures)
+  const instanceRef = useRef(instanceName)
+  const connStateRef = useRef(connState)
+  const turnActiveRef = useRef(turnActive)
+  const remoteBusyRef = useRef(remoteBusy)
+  const cancellingRef = useRef(cancelling)
+  const toolTurnRef = useRef(toolTurn)
+  const sessionLoadingRef = useRef(sessionLoading)
+  const menuPendingRef = useRef(menuPending)
+  const resettingRef = useRef(resetting)
+  const pendingEchoRef = useRef(pendingEcho)
+  const decisionsRef = useRef(decisions)
+  const sessionsRef = useRef(sessions)
+  const activeSessionRef = useRef(activeSessionId)
+  const activeProviderRef = useRef(activeProvider)
+  const activeModelRef = useRef(activeModel)
+  const providersRef = useRef(providers)
+  const toolsEnabledRef = useRef(toolsEnabled)
+  const autoReadRef = useRef(autoReadEnabled)
+  const draftRef = useRef(draft)
+  const queueRef = useRef(queuedMessages)
+  const turnsRef = useRef(turns)
+  const promptHistoryRef = useRef(promptHistory)
+
+  instanceRef.current = instanceName
+  connStateRef.current = connState
+  turnActiveRef.current = turnActive
+  remoteBusyRef.current = remoteBusy
+  cancellingRef.current = cancelling
+  toolTurnRef.current = toolTurn
+  sessionLoadingRef.current = sessionLoading
+  menuPendingRef.current = menuPending
+  resettingRef.current = resetting
+  pendingEchoRef.current = pendingEcho
+  decisionsRef.current = decisions
+  sessionsRef.current = sessions
+  activeSessionRef.current = activeSessionId
+  activeProviderRef.current = activeProvider
+  activeModelRef.current = activeModel
+  providersRef.current = providers
+  toolsEnabledRef.current = toolsEnabled
+  autoReadRef.current = autoReadEnabled
+  draftRef.current = draft
+  queueRef.current = queuedMessages
+  turnsRef.current = turns
+  promptHistoryRef.current = promptHistory
+
+  const socketRef = useRef<WebSocket | null>(null)
+  const socketNameRef = useRef('')
+  const seqRef = useRef(0)
+  const itemSeqRef = useRef(0)
+  const unmountedRef = useRef(false)
+  const gotReadyRef = useRef(false)
+  const historyRef = useRef<HistoryItem[]>([])
+  const activeTurnIdRef = useRef<string | null>(null)
+  const activeTextKeyRef = useRef<string | null>(null)
+  const activeThinkingKeyRef = useRef<string | null>(null)
+  const draftsMapRef = useRef<Map<string, string>>(new Map())
+  const serverActiveRef = useRef('')
+  const awaitingInitialSessionsRef = useRef(false)
+  const reloadingSessionRef = useRef(false)
+  const selectedGotReadyRef = useRef(false)
+  const selectedGotSessionsRef = useRef(false)
+  const autoSelectPendingRef = useRef(false)
+  const pendingDeleteIdRef = useRef<string | null>(null)
+  const deltaBufferRef = useRef('')
+  const deltaTimerRef = useRef<number | null>(null)
+  const lastDeltaFlushAtRef = useRef(0)
+  const thinkingBufferRef = useRef('')
+  const thinkingTimerRef = useRef<number | null>(null)
+  const lastThinkingFlushAtRef = useRef(0)
+  const reconnectAttemptRef = useRef(0)
+  const reconnectTimerRef = useRef<number | null>(null)
+  const resetSuccessCbRef = useRef<(() => void) | null>(null)
+  const connectFnRef = useRef<(manual?: boolean) => void>(() => {})
+  const maybeDrainQueueRef = useRef<() => void>(() => {})
+
+  const bumpContent = useCallback((instant = false) => {
+    setContentInstant(instant)
+    setContentTick((t) => t + 1)
+  }, [])
+
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current)
+      reconnectTimerRef.current = null
     }
-  }
+  }, [])
 
-  const ensureActiveTurn = (): ChatTurn => {
-    let turn = findTurn(activeTurnId)
-    if (!turn) {
-      turn = {
-        id: `turn-${++itemSeq}`,
-        userText: '',
-        parts: [],
-        live: true
-      }
-      turns.value.push(turn)
-      activeTurnId = turn.id
+  const clearDeltaTimer = useCallback(() => {
+    if (deltaTimerRef.current !== null) {
+      window.clearTimeout(deltaTimerRef.current)
+      deltaTimerRef.current = null
     }
-    return turn
-  }
+  }, [])
 
-  const findTurn = (id: string | null): ChatTurn | undefined => {
-    if (!id) return undefined
-    for (let i = turns.value.length - 1; i >= 0; i -= 1) {
-      if (turns.value[i].id === id) return turns.value[i]
+  const clearThinkingTimer = useCallback(() => {
+    if (thinkingTimerRef.current !== null) {
+      window.clearTimeout(thinkingTimerRef.current)
+      thinkingTimerRef.current = null
     }
-    return undefined
-  }
+  }, [])
 
-  const flushDeltaBuffer = () => {
+  const storageKey = useCallback(() => `chat-active-session:${instanceRef.current}`, [])
+  const rememberSession = useCallback(
+    (id: string) => {
+      if (id && instanceRef.current) writeStorage(storageKey(), id)
+    },
+    [storageKey]
+  )
+
+  const pushPromptHistory = useCallback((text: string) => {
+    const trimmed = text.trim()
+    if (!trimmed) return
+    const next = [trimmed, ...promptHistoryRef.current.filter((item) => item !== trimmed)].slice(
+      0,
+      MAX_PROMPT_HISTORY
+    )
+    promptHistoryRef.current = next
+    setPromptHistory(next)
+    if (instanceRef.current) {
+      writeStorage(`chat-history:${instanceRef.current}`, JSON.stringify(next))
+    }
+  }, [])
+
+  const updateTurns = useCallback((updater: (prev: ChatTurn[]) => ChatTurn[]) => {
+    setTurns((prev) => {
+      const next = updater(prev)
+      turnsRef.current = next
+      return next
+    })
+  }, [])
+
+  const flushDeltaBuffer = useCallback(() => {
     clearDeltaTimer()
-    const chunk = deltaBuffer
-    deltaBuffer = ''
-    if (!chunk || remoteBusy.value) return
-    lastDeltaFlushAt = Date.now()
-    turnActive.value = true
+    const chunk = deltaBufferRef.current
+    deltaBufferRef.current = ''
+    if (!chunk || remoteBusyRef.current) return
+    lastDeltaFlushAtRef.current = Date.now()
+    turnActiveRef.current = true
+    setTurnActive(true)
 
-    let turn = findTurn(activeTurnId)
-    if (!turn) {
-      turn = {
-        id: `turn-${++itemSeq}`,
-        userText: '',
-        parts: [],
-        live: true
+    updateTurns((prev) => {
+      const next = prev.slice()
+      let turnIndex = -1
+      const targetId = activeTurnIdRef.current
+      if (targetId) {
+        for (let i = next.length - 1; i >= 0; i -= 1) {
+          if (next[i].id === targetId) {
+            turnIndex = i
+            break
+          }
+        }
       }
-      turns.value.push(turn)
-      activeTurnId = turn.id
-    }
+      let turn: ChatTurn
+      if (turnIndex < 0) {
+        turn = {
+          id: `turn-${++itemSeqRef.current}`,
+          userText: '',
+          parts: [],
+          live: true
+        }
+        next.push(turn)
+        activeTurnIdRef.current = turn.id
+      } else {
+        turn = { ...next[turnIndex], parts: next[turnIndex].parts.slice() }
+        next[turnIndex] = turn
+      }
 
-    let textPart = activeTextKey
-      ? turn.parts.find((p): p is TurnTextPart => p.kind === 'text' && p.key === activeTextKey)
-      : undefined
-    if (!textPart) {
-      textPart = {
-        kind: 'text',
-        key: `txt-${++itemSeq}`,
-        text: '',
-        streaming: true
+      const textKey = activeTextKeyRef.current
+      let partIndex = textKey
+        ? turn.parts.findIndex((p) => p.kind === 'text' && p.key === textKey)
+        : -1
+      let textPart: TurnTextPart
+      if (partIndex < 0) {
+        textPart = {
+          kind: 'text',
+          key: `txt-${++itemSeqRef.current}`,
+          text: chunk,
+          streaming: true
+        }
+        turn.parts.push(textPart)
+        activeTextKeyRef.current = textPart.key
+      } else {
+        const existing = turn.parts[partIndex] as TurnTextPart
+        textPart = { ...existing, text: existing.text + chunk, streaming: true }
+        turn.parts[partIndex] = textPart
       }
-      turn.parts.push(textPart)
-      activeTextKey = textPart.key
-    }
-    textPart.text += chunk
-    textPart.streaming = true
-    streamingKey.value = textPart.key
+      setStreamingKey(textPart.key)
+      return next
+    })
     bumpContent(false)
-  }
+  }, [bumpContent, clearDeltaTimer, updateTurns])
 
-  const enqueueDelta = (text: string) => {
-    if (!text || remoteBusy.value) return
-    deltaBuffer += text
-    const elapsed = Date.now() - lastDeltaFlushAt
-    if (deltaTimer === null && elapsed >= DELTA_FLUSH_MS) {
-      flushDeltaBuffer()
-      return
-    }
-    if (deltaTimer !== null) return
-    deltaTimer = window.setTimeout(flushDeltaBuffer, Math.max(8, DELTA_FLUSH_MS - elapsed))
-  }
+  const enqueueDelta = useCallback(
+    (text: string) => {
+      if (!text || remoteBusyRef.current) return
+      deltaBufferRef.current += text
+      const elapsed = Date.now() - lastDeltaFlushAtRef.current
+      if (deltaTimerRef.current === null && elapsed >= DELTA_FLUSH_MS) {
+        flushDeltaBuffer()
+        return
+      }
+      if (deltaTimerRef.current !== null) return
+      deltaTimerRef.current = window.setTimeout(
+        flushDeltaBuffer,
+        Math.max(8, DELTA_FLUSH_MS - elapsed)
+      )
+    },
+    [flushDeltaBuffer]
+  )
 
-  const flushThinkingBuffer = () => {
+  const flushThinkingBuffer = useCallback(() => {
     clearThinkingTimer()
-    const chunk = thinkingBuffer
-    thinkingBuffer = ''
-    if (!chunk || remoteBusy.value) return
-    lastThinkingFlushAt = Date.now()
-    turnActive.value = true
-    const turn = ensureActiveTurn()
-    let reasoningPart = activeThinkingKey
-      ? turn.parts.find((p): p is TurnReasoningPart => p.kind === 'reasoning' && p.key === activeThinkingKey)
-      : undefined
-    if (!reasoningPart) {
-      reasoningPart = {
-        kind: 'reasoning',
-        key: `rsn-${++itemSeq}`,
-        text: '',
-        streaming: true
-      }
-      turn.parts.push(reasoningPart)
-      activeThinkingKey = reasoningPart.key
-    }
-    reasoningPart.text += chunk
-    reasoningPart.streaming = true
-    bumpContent(false)
-  }
+    const chunk = thinkingBufferRef.current
+    thinkingBufferRef.current = ''
+    if (!chunk || remoteBusyRef.current) return
+    lastThinkingFlushAtRef.current = Date.now()
+    turnActiveRef.current = true
+    setTurnActive(true)
 
-  const enqueueThinking = (text: string) => {
-    if (!text || remoteBusy.value) return
-    thinkingBuffer += text
-    const elapsed = Date.now() - lastThinkingFlushAt
-    if (thinkingTimer === null && elapsed >= DELTA_FLUSH_MS) {
+    updateTurns((prev) => {
+      const next = prev.slice()
+      let turnIndex = -1
+      const targetId = activeTurnIdRef.current
+      if (targetId) {
+        for (let i = next.length - 1; i >= 0; i -= 1) {
+          if (next[i].id === targetId) {
+            turnIndex = i
+            break
+          }
+        }
+      }
+      let turn: ChatTurn
+      if (turnIndex < 0) {
+        turn = {
+          id: `turn-${++itemSeqRef.current}`,
+          userText: '',
+          parts: [],
+          live: true
+        }
+        next.push(turn)
+        activeTurnIdRef.current = turn.id
+      } else {
+        turn = { ...next[turnIndex], parts: next[turnIndex].parts.slice() }
+        next[turnIndex] = turn
+      }
+
+      const thinkKey = activeThinkingKeyRef.current
+      const partIndex = thinkKey
+        ? turn.parts.findIndex((p) => p.kind === 'reasoning' && p.key === thinkKey)
+        : -1
+      if (partIndex < 0) {
+        const part: TurnReasoningPart = {
+          kind: 'reasoning',
+          key: `rsn-${++itemSeqRef.current}`,
+          text: chunk,
+          streaming: true
+        }
+        turn.parts.push(part)
+        activeThinkingKeyRef.current = part.key
+      } else {
+        const existing = turn.parts[partIndex] as TurnReasoningPart
+        turn.parts[partIndex] = { ...existing, text: existing.text + chunk, streaming: true }
+      }
+      return next
+    })
+    bumpContent(false)
+  }, [bumpContent, clearThinkingTimer, updateTurns])
+
+  const enqueueThinking = useCallback(
+    (text: string) => {
+      if (!text || remoteBusyRef.current) return
+      thinkingBufferRef.current += text
+      const elapsed = Date.now() - lastThinkingFlushAtRef.current
+      if (thinkingTimerRef.current === null && elapsed >= DELTA_FLUSH_MS) {
+        flushThinkingBuffer()
+        return
+      }
+      if (thinkingTimerRef.current !== null) return
+      thinkingTimerRef.current = window.setTimeout(
+        flushThinkingBuffer,
+        Math.max(8, DELTA_FLUSH_MS - elapsed)
+      )
+    },
+    [flushThinkingBuffer]
+  )
+
+  const finalizeStreamingFlags = useCallback(
+    (abortTools = false) => {
+      updateTurns((prev) => {
+        let changed = false
+        const next = prev.map((turn) => {
+          let turnChanged = false
+          const parts = turn.parts.map((part): TurnPart => {
+            if ((part.kind === 'text' || part.kind === 'reasoning') && part.streaming) {
+              turnChanged = true
+              return { ...part, streaming: false }
+            }
+            if (
+              abortTools &&
+              part.kind === 'tool' &&
+              part.live &&
+              !part.aborted &&
+              (part.tool.status === 'pending' || part.tool.status === 'running')
+            ) {
+              turnChanged = true
+              return { ...part, aborted: true }
+            }
+            return part
+          })
+          if (turnChanged) {
+            changed = true
+            return { ...turn, parts }
+          }
+          return turn
+        })
+        return changed ? next : prev
+      })
+    },
+    [updateTurns]
+  )
+
+  const stopTurn = useCallback(
+    (abort = true) => {
       flushThinkingBuffer()
-      return
-    }
-    if (thinkingTimer !== null) return
-    thinkingTimer = window.setTimeout(flushThinkingBuffer, Math.max(8, DELTA_FLUSH_MS - elapsed))
-  }
+      flushDeltaBuffer()
+      finalizeStreamingFlags(abort)
+      turnActiveRef.current = false
+      cancellingRef.current = false
+      toolTurnRef.current = false
+      pendingEchoRef.current = null
+      setTurnActive(false)
+      setCancelling(false)
+      setToolTurn(false)
+      setStreamingKey(null)
+      activeTextKeyRef.current = null
+      activeThinkingKeyRef.current = null
+      setPendingEcho(null)
+    },
+    [finalizeStreamingFlags, flushDeltaBuffer, flushThinkingBuffer]
+  )
 
-  const finalizeStreamingFlags = () => {
-    for (const turn of turns.value) {
-      for (const part of turn.parts) {
-        if ((part.kind === 'text' || part.kind === 'reasoning') && part.streaming) {
-          part.streaming = false
-        }
-      }
-    }
-  }
-
-  const abortLiveTools = () => {
-    for (const turn of turns.value) {
-      for (const part of turn.parts) {
-        if (
-          part.kind === 'tool' &&
-          part.live &&
-          !part.aborted &&
-          (part.tool.status === 'pending' || part.tool.status === 'running')
-        ) {
-          part.aborted = true
-        }
-      }
-    }
-  }
-
-  const stopTurn = (abort = true) => {
-    flushThinkingBuffer()
-    flushDeltaBuffer()
-    finalizeStreamingFlags()
-    turnActive.value = false
-    cancelling.value = false
-    toolTurn.value = false
-    streamingKey.value = null
-    activeTextKey = null
-    activeThinkingKey = null
-    pendingEcho.value = null
-    if (abort) abortLiveTools()
-  }
-
-  const clearConversation = () => {
+  const clearConversation = useCallback(() => {
     clearThinkingTimer()
-    thinkingBuffer = ''
+    thinkingBufferRef.current = ''
     clearDeltaTimer()
-    deltaBuffer = ''
-    turns.value = []
-    history = []
-    chatError.value = ''
-    decisions.value = {}
-    remoteBusy.value = false
-    activeTurnId = null
-    activeTextKey = null
-    activeThinkingKey = null
+    deltaBufferRef.current = ''
+    turnsRef.current = []
+    setTurns([])
+    historyRef.current = []
+    setChatError('')
+    decisionsRef.current = {}
+    setDecisions({})
+    remoteBusyRef.current = false
+    setRemoteBusy(false)
+    activeTurnIdRef.current = null
+    activeTextKeyRef.current = null
+    activeThinkingKeyRef.current = null
     stopTurn()
-    resetTick.value += 1
-  }
+    setResetTick((t) => t + 1)
+  }, [clearDeltaTimer, clearThinkingTimer, stopTurn])
 
-  const rebuildTurnsFromHistory = (items: HistoryItem[]) => {
+  const rebuildTurnsFromHistory = useCallback((items: HistoryItem[]) => {
     const built: ChatTurn[] = []
     let current: ChatTurn | null = null
 
     for (const item of items) {
       if (item.role === 'user') {
         current = {
-          id: `hist-${++itemSeq}`,
+          id: `hist-${++itemSeqRef.current}`,
           userText: item.text,
           parts: [],
           live: false
@@ -369,7 +583,7 @@ export function useChatStream(instanceName: Ref<string>) {
       } else {
         if (!current) {
           current = {
-            id: `hist-${++itemSeq}`,
+            id: `hist-${++itemSeqRef.current}`,
             userText: '',
             parts: [],
             live: false
@@ -379,7 +593,7 @@ export function useChatStream(instanceName: Ref<string>) {
         if (item.thinking) {
           current.parts.push({
             kind: 'reasoning',
-            key: `rsn-${++itemSeq}`,
+            key: `rsn-${++itemSeqRef.current}`,
             text: item.thinking,
             streaming: false
           })
@@ -388,7 +602,7 @@ export function useChatStream(instanceName: Ref<string>) {
           const hasRich = item.tools.some((t) => t.input !== undefined || t.output !== undefined)
           if (hasRich) {
             for (const t of item.tools) {
-              const id = `hist-tool-${++itemSeq}`
+              const id = `hist-tool-${++itemSeqRef.current}`
               current.parts.push({
                 kind: 'tool',
                 key: id,
@@ -407,7 +621,7 @@ export function useChatStream(instanceName: Ref<string>) {
           } else {
             current.parts.push({
               kind: 'history-tools',
-              key: `ht-${++itemSeq}`,
+              key: `ht-${++itemSeqRef.current}`,
               tools: item.tools
             })
           }
@@ -415,7 +629,7 @@ export function useChatStream(instanceName: Ref<string>) {
         if (item.text) {
           current.parts.push({
             kind: 'text',
-            key: `txt-${++itemSeq}`,
+            key: `txt-${++itemSeqRef.current}`,
             text: item.text,
             streaming: false
           })
@@ -425,22 +639,24 @@ export function useChatStream(instanceName: Ref<string>) {
         }
       }
     }
-    turns.value = built
-    activeTurnId = built.length > 0 ? built[built.length - 1].id : null
-    activeTextKey = null
-    activeThinkingKey = null
-    streamingKey.value = null
-  }
 
-  const closeSocket = () => {
-    seq += 1
+    turnsRef.current = built
+    setTurns(built)
+    activeTurnIdRef.current = built.length > 0 ? built[built.length - 1].id : null
+    activeTextKeyRef.current = null
+    activeThinkingKeyRef.current = null
+    setStreamingKey(null)
+  }, [])
+
+  const closeSocket = useCallback(() => {
+    seqRef.current += 1
     clearThinkingTimer()
-    thinkingBuffer = ''
+    thinkingBufferRef.current = ''
     clearDeltaTimer()
-    deltaBuffer = ''
-    const old = socket
-    socket = null
-    socketName = ''
+    deltaBufferRef.current = ''
+    const old = socketRef.current
+    socketRef.current = null
+    socketNameRef.current = ''
     if (old) {
       try {
         old.close()
@@ -448,940 +664,1322 @@ export function useChatStream(instanceName: Ref<string>) {
         // already closed
       }
     }
-  }
+  }, [clearDeltaTimer, clearThinkingTimer])
 
-  const isStale = (id: number, ws: WebSocket) =>
-    unmounted || id !== seq || socket !== ws || socketName !== instanceName.value
-
-  const scheduleReconnect = () => {
+  const scheduleReconnect = useCallback(() => {
     clearReconnectTimer()
-    if (unmounted || !instanceName.value || !server.session) return
-    if (state.value === 'unauthorized') return
-    const attempt = reconnectAttempt.value
+    if (unmountedRef.current || !instanceRef.current || !useServerStore.getState().session) return
+    if (connStateRef.current === 'unauthorized') return
+    const attempt = reconnectAttemptRef.current
     const delay = document.hidden
       ? BACKOFF_HIDDEN_MS
       : BACKOFF_VISIBLE_MS[Math.min(attempt, BACKOFF_VISIBLE_MS.length - 1)]
-    reconnectAttempt.value = attempt + 1
-    reconnectTimer = window.setTimeout(() => {
-      reconnectTimer = null
-      if (!unmounted && instanceName.value && server.session && state.value !== 'ready' && state.value !== 'connecting' && state.value !== 'unauthorized') {
-        connect(false)
+    reconnectAttemptRef.current = attempt + 1
+    reconnectTimerRef.current = window.setTimeout(() => {
+      reconnectTimerRef.current = null
+      if (
+        !unmountedRef.current &&
+        instanceRef.current &&
+        useServerStore.getState().session &&
+        connStateRef.current !== 'ready' &&
+        connStateRef.current !== 'connecting' &&
+        connStateRef.current !== 'unauthorized'
+      ) {
+        connectFnRef.current(false)
       }
     }, delay)
-  }
+  }, [clearReconnectTimer])
 
-  const detach = (message: string, next: 'offline' | 'error' = 'offline', retry = true) => {
-    closeSocket()
-    stopTurn()
-    remoteBusy.value = false
-    reloadingSession = false
-    awaitingInitialSessions = false
-    autoSelectPending = false
-    pendingDeleteId = null
-    if (resetting.value) {
-      resetting.value = false
-      resetError.value = '连接已断开，请重连后重试。'
-    }
-    if (menuPending.value) {
-      menuError.value = message
-      menuPending.value = false
-    }
-    sessionLoading.value = false
-    if (state.value === 'unauthorized') return
-    state.value = next
-    note.value = message
-    if (retry) scheduleReconnect()
-  }
-
-  const storageKey = () => `chat-active-session:${instanceName.value}`
-  const rememberedSession = () => readStorage(storageKey())
-  const rememberSession = (id: string) => {
-    if (id && instanceName.value) writeStorage(storageKey(), id)
-  }
-
-  const switchActive = (id: string, saveOld = true) => {
-    if (!id || id === activeSession.value) return
-    if (saveOld && activeSession.value) {
-      drafts.set(activeSession.value, draft.value)
-    }
-    activeSession.value = id
-    draft.value = drafts.get(id) ?? ''
-  }
-
-  const finishSessionLoad = () => {
-    reloadingSession = false
-    autoSelectPending = false
-    sessionLoading.value = false
-    menuPending.value = false
-    menuError.value = ''
-    rememberSession(activeSession.value)
-    bumpContent(true)
-  }
-
-  const handleSelected = (id: string) => {
-    const old = activeSession.value
-    const deletingCurrent = pendingDeleteId !== null && pendingDeleteId === old
-    switchActive(id, !deletingCurrent)
-    if (pendingDeleteId) {
-      drafts.delete(pendingDeleteId)
-      pendingDeleteId = null
-    }
-    clearConversation()
-    gotReady = false
-    selectedGotReady = false
-    selectedGotSessions = false
-    reloadingSession = true
-    sessionLoading.value = true
-    menuPending.value = true
-    menuError.value = ''
-    rememberSession(id)
-  }
-
-  const handleSessions = (active: string, items: SessionItem[]) => {
-    sessions.value = items
-    serverActive = active
-    if (awaitingInitialSessions) {
-      awaitingInitialSessions = false
-      const remembered = rememberedSession() || activeSession.value
-      if (remembered && remembered !== active && items.some((item) => item.id === remembered)) {
-        autoSelectPending = true
-        sessionLoading.value = true
-        menuPending.value = false
-        menuError.value = ''
-        try {
-          if (!socket) throw new Error('no socket')
-          socket.send(JSON.stringify({ type: 'select', id: remembered }))
-        } catch {
-          autoSelectPending = false
-          sessionLoading.value = false
-          switchActive(active)
-          rememberSession(active)
-        }
-        return
-      }
-      switchActive(active)
-      rememberSession(active)
-      sessionLoading.value = false
-      menuPending.value = false
-      bumpContent(true)
-      return
-    }
-    if (reloadingSession) {
-      selectedGotSessions = true
-      if (!activeSession.value) switchActive(active)
-      if (selectedGotReady) finishSessionLoad()
-      return
-    }
-    if (pendingDeleteId) {
-      drafts.delete(pendingDeleteId)
-      pendingDeleteId = null
-    }
-    sessionLoading.value = false
-    menuPending.value = false
-    menuError.value = ''
-    if (!activeSession.value) {
-      switchActive(active)
-      rememberSession(active)
-    }
-  }
-
-  const handleManagementError = (message: string) => {
-    menuError.value = message
-    menuPending.value = false
-    sessionLoading.value = false
-    pendingDeleteId = null
-    if (turnActive.value || pendingEcho.value !== null) {
+  const detach = useCallback(
+    (message: string, next: 'offline' | 'error' = 'offline', retry = true) => {
+      closeSocket()
       stopTurn()
-      chatError.value = message
-      bumpContent(false)
-    }
-    if (resetting.value) {
-      resetting.value = false
-      resetError.value = message
-    }
-    const fallback = autoSelectPending
-    autoSelectPending = false
-    reloadingSession = false
-    if (fallback && serverActive) {
-      switchActive(serverActive)
-      rememberSession(serverActive)
-      bumpContent(true)
-    }
-  }
-
-  const handleToolEvent = (tool: ToolSnapshot) => {
-    if (
-      !turnActive.value ||
-      !toolTurn.value ||
-      cancelling.value ||
-      remoteBusy.value ||
-      state.value !== 'ready' ||
-      !gotReady ||
-      sessionLoading.value
-    ) {
-      return
-    }
-    const incomingPending = tool.status === 'pending' || tool.status === 'running'
-    let found: TurnToolPart | undefined
-    for (let ti = turns.value.length - 1; ti >= 0 && !found; ti -= 1) {
-      const turn = turns.value[ti]
-      for (const part of turn.parts) {
-        if (part.kind === 'tool' && part.live && part.tool.id === tool.id) {
-          found = part
-          break
-        }
+      remoteBusyRef.current = false
+      setRemoteBusy(false)
+      reloadingSessionRef.current = false
+      awaitingInitialSessionsRef.current = false
+      autoSelectPendingRef.current = false
+      pendingDeleteIdRef.current = null
+      if (resettingRef.current) {
+        resettingRef.current = false
+        setResetting(false)
+        setResetError('连接已断开，请重连后重试。')
       }
-    }
+      if (menuPendingRef.current) {
+        setMenuError(message)
+        menuPendingRef.current = false
+        setMenuPending(false)
+      }
+      sessionLoadingRef.current = false
+      setSessionLoading(false)
+      if (connStateRef.current === 'unauthorized') return
+      connStateRef.current = next
+      setConnState(next)
+      setNote(message)
+      if (retry) scheduleReconnect()
+    },
+    [closeSocket, scheduleReconnect, stopTurn]
+  )
 
-    if (found) {
-      const current = found.tool.status
-      if (current !== tool.status) {
-        if (incomingPending) {
-          if (isTerminalTool(current) || current === 'running' || found.aborted) return
-        } else if (isTerminalTool(current)) {
+  const handleUnauthorized = useCallback(() => {
+    clearReconnectTimer()
+    closeSocket()
+    clearConversation()
+    gotReadyRef.current = false
+    setDraft('')
+    resettingRef.current = false
+    setResetting(false)
+    setResetError('')
+    sessionLoadingRef.current = false
+    setSessionLoading(false)
+    menuPendingRef.current = false
+    setMenuPending(false)
+    setMenuError('')
+    sessionsRef.current = []
+    setSessions([])
+    activeSessionRef.current = ''
+    setActiveSessionId('')
+    serverActiveRef.current = ''
+    awaitingInitialSessionsRef.current = false
+    reloadingSessionRef.current = false
+    autoSelectPendingRef.current = false
+    pendingDeleteIdRef.current = null
+    draftsMapRef.current.clear()
+    queueRef.current = []
+    setQueuedMessages([])
+    connStateRef.current = 'unauthorized'
+    setConnState('unauthorized')
+    setNote('登录已过期，请重新登录。')
+    const store = useServerStore.getState() as { clear?: () => void }
+    if (typeof store.clear === 'function') store.clear()
+  }, [clearConversation, clearReconnectTimer, closeSocket])
+
+  const switchActive = useCallback((id: string, saveOld = true) => {
+    if (!id || id === activeSessionRef.current) return
+    if (saveOld && activeSessionRef.current) {
+      draftsMapRef.current.set(activeSessionRef.current, draftRef.current)
+    }
+    activeSessionRef.current = id
+    setActiveSessionId(id)
+    setDraft(draftsMapRef.current.get(id) ?? '')
+    const match = sessionsRef.current.find((s) => s.id === id)
+    if (match?.provider) {
+      activeProviderRef.current = match.provider
+      setActiveProvider(match.provider)
+    }
+    if (match?.model !== undefined) {
+      activeModelRef.current = match.model
+      setActiveModel(match.model)
+    }
+  }, [])
+
+  const finishSessionLoad = useCallback(() => {
+    reloadingSessionRef.current = false
+    autoSelectPendingRef.current = false
+    sessionLoadingRef.current = false
+    setSessionLoading(false)
+    menuPendingRef.current = false
+    setMenuPending(false)
+    setMenuError('')
+    rememberSession(activeSessionRef.current)
+    bumpContent(true)
+  }, [bumpContent, rememberSession])
+
+  const handleSelected = useCallback(
+    (id: string) => {
+      const old = activeSessionRef.current
+      const deletingCurrent = pendingDeleteIdRef.current !== null && pendingDeleteIdRef.current === old
+      switchActive(id, !deletingCurrent)
+      if (pendingDeleteIdRef.current) {
+        draftsMapRef.current.delete(pendingDeleteIdRef.current)
+        pendingDeleteIdRef.current = null
+      }
+      clearConversation()
+      gotReadyRef.current = false
+      selectedGotReadyRef.current = false
+      selectedGotSessionsRef.current = false
+      reloadingSessionRef.current = true
+      sessionLoadingRef.current = true
+      setSessionLoading(true)
+      menuPendingRef.current = true
+      setMenuPending(true)
+      setMenuError('')
+      rememberSession(id)
+    },
+    [clearConversation, rememberSession, switchActive]
+  )
+
+  const handleSessions = useCallback(
+    (active: string, items: SessionItem[]) => {
+      sessionsRef.current = items
+      setSessions(items)
+      serverActiveRef.current = active
+      if (awaitingInitialSessionsRef.current) {
+        awaitingInitialSessionsRef.current = false
+        const remembered = readStorage(storageKey()) || activeSessionRef.current
+        if (remembered && remembered !== active && items.some((item) => item.id === remembered)) {
+          autoSelectPendingRef.current = true
+          sessionLoadingRef.current = true
+          setSessionLoading(true)
+          menuPendingRef.current = false
+          setMenuPending(false)
+          setMenuError('')
+          try {
+            if (!socketRef.current) throw new Error('no socket')
+            socketRef.current.send(JSON.stringify({ type: 'select', id: remembered }))
+          } catch {
+            autoSelectPendingRef.current = false
+            sessionLoadingRef.current = false
+            setSessionLoading(false)
+            switchActive(active)
+            rememberSession(active)
+          }
           return
         }
-      } else if (found.aborted && incomingPending) {
+        switchActive(active)
+        rememberSession(active)
+        sessionLoadingRef.current = false
+        setSessionLoading(false)
+        menuPendingRef.current = false
+        setMenuPending(false)
+        bumpContent(true)
         return
       }
-      found.tool = tool
-      found.aborted = false
-    } else {
-      let turn = findTurn(activeTurnId)
-      if (!turn) {
-        turn = {
-          id: `turn-${++itemSeq}`,
-          userText: '',
-          parts: [],
-          live: true
-        }
-        turns.value.push(turn)
-        activeTurnId = turn.id
+      if (reloadingSessionRef.current) {
+        selectedGotSessionsRef.current = true
+        if (!activeSessionRef.current) switchActive(active)
+        if (selectedGotReadyRef.current) finishSessionLoad()
+        return
       }
-      turn.parts.push({
-        kind: 'tool',
-        key: `tool-${++itemSeq}`,
-        tool,
-        live: true,
-        aborted: false,
-        receivedAt: Date.now()
-      })
-    }
+      if (pendingDeleteIdRef.current) {
+        draftsMapRef.current.delete(pendingDeleteIdRef.current)
+        pendingDeleteIdRef.current = null
+      }
+      sessionLoadingRef.current = false
+      setSessionLoading(false)
+      menuPendingRef.current = false
+      setMenuPending(false)
+      setMenuError('')
+      if (!activeSessionRef.current) {
+        switchActive(active)
+        rememberSession(active)
+      }
+    },
+    [bumpContent, finishSessionLoad, rememberSession, storageKey, switchActive]
+  )
 
-    // End current streaming text/thinking segment so post-tool text opens a new part below the tool.
-    finalizeStreamingFlags()
-    streamingKey.value = null
-    activeTextKey = null
-    activeThinkingKey = null
-    bumpContent(false)
-  }
+  const handleManagementError = useCallback(
+    (message: string) => {
+      setMenuError(message)
+      menuPendingRef.current = false
+      setMenuPending(false)
+      sessionLoadingRef.current = false
+      setSessionLoading(false)
+      pendingDeleteIdRef.current = null
+      if (turnActiveRef.current || pendingEchoRef.current !== null) {
+        stopTurn()
+        setChatError(message)
+        bumpContent(false)
+      }
+      if (resettingRef.current) {
+        resettingRef.current = false
+        setResetting(false)
+        setResetError(message)
+      }
+      const fallback = autoSelectPendingRef.current
+      autoSelectPendingRef.current = false
+      reloadingSessionRef.current = false
+      if (fallback && serverActiveRef.current) {
+        switchActive(serverActiveRef.current)
+        rememberSession(serverActiveRef.current)
+        bumpContent(true)
+      }
+    },
+    [bumpContent, rememberSession, stopTurn, switchActive]
+  )
 
-  const sendRawPrompt = (text: string, useTools: boolean): boolean => {
-    const ws = socket
-    if (!ws || state.value !== 'ready' || socketName !== instanceName.value) return false
-    const trimmed = text.trim()
-    const payloadObj = sendPayload(trimmed, useTools, useTools && autoRead.value)
-    const byteLen = encoder.encode(trimmed).byteLength
-    const payload = JSON.stringify(payloadObj)
-    if (byteLen < 1 || byteLen > CHAT_MAX_BYTES || encoder.encode(payload).byteLength >= CHAT_MAX_FRAME) {
-      return false
-    }
-    pendingEcho.value = trimmed
-    chatError.value = ''
-    turnActive.value = true
-    toolTurn.value = useTools
-    cancelling.value = false
-    decisions.value = {}
-    try {
-      ws.send(payload)
-      pushPromptHistory(trimmed)
-      bumpContent(true)
-      return true
-    } catch {
-      stopTurn()
-      chatError.value = '消息发送失败，请检查连接后重试。'
-      return false
-    }
-  }
+  const handleToolEvent = useCallback(
+    (tool: ToolSnapshot) => {
+      if (
+        !turnActiveRef.current ||
+        !toolTurnRef.current ||
+        cancellingRef.current ||
+        remoteBusyRef.current ||
+        connStateRef.current !== 'ready' ||
+        !gotReadyRef.current ||
+        sessionLoadingRef.current
+      ) {
+        return
+      }
+      const incomingPending = tool.status === 'pending' || tool.status === 'running'
+      let accepted = false
 
-  const maybeDrainQueue = () => {
-    if (
-      queue.value.length === 0 ||
-      state.value !== 'ready' ||
-      turnActive.value ||
-      remoteBusy.value ||
-      cancelling.value ||
-      sessionLoading.value
-    ) {
-      return
-    }
-    const [next, ...rest] = queue.value
-    queue.value = rest
-    sendRawPrompt(next.text, next.mode === 'tool')
-  }
+      updateTurns((prev) => {
+        const next = prev.slice()
+        let foundTurn = -1
+        let foundPart = -1
+        for (let ti = next.length - 1; ti >= 0 && foundTurn < 0; ti -= 1) {
+          const pi = next[ti].parts.findIndex(
+            (part) => part.kind === 'tool' && part.live && part.tool.id === tool.id
+          )
+          if (pi >= 0) {
+            foundTurn = ti
+            foundPart = pi
+          }
+        }
 
-  const handleEvent = (event: ServerEvent) => {
-    // Strict barrier rule: flush any buffered deltas/thinking before non-streaming events.
-    if (event.type !== 'delta' && event.type !== 'thinking') {
-      flushThinkingBuffer()
-      flushDeltaBuffer()
-    } else if (event.type === 'delta') {
-      flushThinkingBuffer()
-    } else if (event.type === 'thinking') {
-      flushDeltaBuffer()
-    }
-
-    switch (event.type) {
-      case 'history':
-        if (!gotReady) {
-          history.push({
-            role: event.role,
-            text: event.text,
-            ...(event.tools ? { tools: event.tools } : {}),
-            ...(event.thinking !== undefined ? { thinking: event.thinking } : {}),
-            ...(event.usage ? { usage: event.usage } : {})
+        if (foundTurn >= 0) {
+          const turn = { ...next[foundTurn], parts: next[foundTurn].parts.slice() }
+          const existing = turn.parts[foundPart] as TurnToolPart
+          const current = existing.tool.status
+          if (current !== tool.status) {
+            if (incomingPending) {
+              if (isTerminalTool(current) || current === 'running' || existing.aborted) return prev
+            } else if (isTerminalTool(current)) {
+              return prev
+            }
+          } else if (existing.aborted && incomingPending) {
+            return prev
+          }
+          turn.parts[foundPart] = { ...existing, tool, aborted: false }
+          next[foundTurn] = turn
+        } else {
+          let turnIdx = -1
+          const targetId = activeTurnIdRef.current
+          if (targetId) {
+            for (let i = next.length - 1; i >= 0; i -= 1) {
+              if (next[i].id === targetId) {
+                turnIdx = i
+                break
+              }
+            }
+          }
+          let turn: ChatTurn
+          if (turnIdx < 0) {
+            turn = {
+              id: `turn-${++itemSeqRef.current}`,
+              userText: '',
+              parts: [],
+              live: true
+            }
+            next.push(turn)
+            activeTurnIdRef.current = turn.id
+          } else {
+            turn = { ...next[turnIdx], parts: next[turnIdx].parts.slice() }
+            next[turnIdx] = turn
+          }
+          turn.parts.push({
+            kind: 'tool',
+            key: `tool-${++itemSeqRef.current}`,
+            tool,
+            live: true,
+            aborted: false,
+            receivedAt: Date.now()
           })
         }
-        return
-      case 'ready': {
-        if (!gotReady) {
-          gotReady = true
-          rebuildTurnsFromHistory(history)
-          history = []
-        }
-        stopTurn()
-        decisions.value = {}
-        remoteBusy.value = event.busy
-        state.value = 'ready'
-        note.value = ''
-        reconnectAttempt.value = 0
-        clearReconnectTimer()
-        if (reloadingSession) {
-          selectedGotReady = true
-          if (selectedGotSessions) finishSessionLoad()
-        }
-        bumpContent(true)
-        return
-      }
-      case 'user':
-        if (remoteBusy.value) return
-        if (pendingEcho.value !== null) {
-          pendingEcho.value = null
-          draft.value = ''
-        }
-        turnActive.value = true
-        cancelling.value = false
-        streamingKey.value = null
-        activeTextKey = null
-        decisions.value = {}
-        {
-          const turn: ChatTurn = {
-            id: `turn-${++itemSeq}`,
-            userText: event.text,
-            parts: [],
-            live: true
-          }
-          turns.value.push(turn)
-          activeTurnId = turn.id
-        }
-        bumpContent(true)
-        return
-      case 'delta':
-        enqueueDelta(event.text)
-        return
-      case 'thinking':
-        enqueueThinking(event.text)
-        return
-      case 'tool':
-        handleToolEvent(event.tool)
-        return
-      case 'done': {
-        const wasCancelled = cancelling.value
-        stopTurn()
-        remoteBusy.value = false
-        const activeTurn = findTurn(activeTurnId)
-        if (activeTurn) {
-          activeTurn.live = false
-          if (event.usage) activeTurn.usage = event.usage
-        }
-        bumpContent(false)
-        if (!wasCancelled) {
-          window.setTimeout(maybeDrainQueue, 60)
-        }
-        return
-      }
-      case 'error':
-        stopTurn()
-        if (event.reason === 'unauthorized') {
-          handleUnauthorized()
-          return
-        }
-        if (!gotReady) {
-          detach(event.message, 'error', true)
-          return
-        }
-        if (resetting.value) {
-          resetting.value = false
-          resetError.value = event.message
-          return
-        }
-        chatError.value = event.message
-        {
-          const activeTurn = findTurn(activeTurnId)
-          if (activeTurn) {
-            activeTurn.error = event.message
-            activeTurn.live = false
-          }
-        }
-        bumpContent(false)
-        return
-      case 'reset':
-        clearConversation()
-        resetting.value = false
-        resetError.value = ''
-        menuError.value = ''
-        resetSuccessCallback?.()
-        resetSuccessCallback = null
-        bumpContent(true)
-        return
-      case 'busy':
-        stopTurn()
-        remoteBusy.value = true
-        if (resetting.value) {
-          resetting.value = false
-          resetError.value = '当前会话正在其他窗口使用，请稍后重试。'
-        }
-        bumpContent(false)
-        return
-      case 'sessions':
-        handleSessions(event.active, event.items)
-        return
-      case 'selected':
-        handleSelected(event.id)
-        return
-      case 'management_error':
-        handleManagementError(event.message)
-        return
-    }
-  }
+        accepted = true
+        return next
+      })
 
-  const handleUnauthorized = () => {
-    clearReconnectTimer()
-    closeSocket()
-    clearConversation()
-    gotReady = false
-    draft.value = ''
-    resetting.value = false
-    resetError.value = ''
-    sessionLoading.value = false
-    menuPending.value = false
-    menuError.value = ''
-    sessions.value = []
-    activeSession.value = ''
-    serverActive = ''
-    awaitingInitialSessions = false
-    reloadingSession = false
-    autoSelectPending = false
-    pendingDeleteId = null
-    drafts.clear()
-    queue.value = []
-    state.value = 'unauthorized'
-    note.value = '登录已失效，请重新登录。'
-    server.clear()
-  }
-
-  const connect = (manual = true) => {
-    clearReconnectTimer()
-    if (manual) reconnectAttempt.value = 0
-    closeSocket()
-    history = []
-    gotReady = false
-    note.value = ''
-    chatError.value = ''
-    stopTurn()
-    remoteBusy.value = false
-    awaitingInitialSessions = true
-    reloadingSession = false
-    autoSelectPending = false
-    pendingDeleteId = null
-    selectedGotReady = false
-    selectedGotSessions = false
-    sessionLoading.value = true
-    menuPending.value = false
-    menuError.value = ''
-    decisions.value = {}
-    resetting.value = false
-    resetError.value = ''
-    state.value = 'connecting'
-
-    const name = instanceName.value
-    if (!name) {
-      state.value = 'offline'
-      sessionLoading.value = false
-      awaitingInitialSessions = false
-      note.value = '未选择实例，无法连接对话服务。'
-      return
-    }
-    let ws: WebSocket
-    try {
-      ws = new WebSocket(wsUrl(name))
-    } catch {
-      state.value = 'offline'
-      sessionLoading.value = false
-      awaitingInitialSessions = false
-      note.value = '无法创建对话连接，请稍后重试。'
-      scheduleReconnect()
-      return
-    }
-    const id = ++seq
-    socket = ws
-    socketName = name
-    ws.onopen = () => {
-      if (isStale(id, ws)) return
-      try {
-        ws.send(JSON.stringify({ type: 'auth', session: server.session }))
-        ws.send(JSON.stringify({ type: 'sessions' }))
-      } catch {
-        detach('登录验证发送失败，请重连。', 'offline', true)
+      if (accepted) {
+        finalizeStreamingFlags(false)
+        setStreamingKey(null)
+        activeTextKeyRef.current = null
+        activeThinkingKeyRef.current = null
+        bumpContent(false)
       }
-    }
-    ws.onmessage = (event: MessageEvent) => {
-      if (isStale(id, ws)) return
-      const parsed = parseServerEvent(event.data)
-      if (parsed) handleEvent(parsed)
-    }
-    ws.onerror = () => {
-      if (!isStale(id, ws) && state.value !== 'unauthorized') {
-        detach('连接出错，正在尝试重连…', 'error', true)
+    },
+    [bumpContent, finalizeStreamingFlags, updateTurns]
+  )
+
+  const sendRawPrompt = useCallback(
+    (
+      text: string,
+      useTools: boolean,
+      useAutoRead: boolean,
+      provider?: ProviderId,
+      model?: string
+    ): boolean => {
+      const ws = socketRef.current
+      if (!ws || connStateRef.current !== 'ready' || socketNameRef.current !== instanceRef.current) {
+        return false
       }
-    }
-    ws.onclose = () => {
-      if (isStale(id, ws)) return
-      detach(
-        state.value === 'connecting'
-          ? '无法连接对话服务，正在自动重连…'
-          : '连接已断开，正在自动重连…',
-        'offline',
-        true
+      const trimmed = text.trim()
+      const chosenProvider = provider ?? activeProviderRef.current
+      const chosenModel = model !== undefined ? model : activeModelRef.current
+      const payloadObj = sendPayload(
+        trimmed,
+        useTools,
+        useTools && useAutoRead,
+        chosenProvider,
+        chosenModel || undefined
       )
-    }
-  }
+      const byteLen = encoderRef.current!.encode(trimmed).byteLength
+      const payload = JSON.stringify(payloadObj)
+      if (
+        byteLen < 1 ||
+        byteLen > CHAT_MAX_BYTES ||
+        encoderRef.current!.encode(payload).byteLength >= CHAT_MAX_FRAME
+      ) {
+        return false
+      }
+      pendingEchoRef.current = trimmed
+      setPendingEcho(trimmed)
+      setChatError('')
+      turnActiveRef.current = true
+      setTurnActive(true)
+      toolTurnRef.current = useTools
+      setToolTurn(useTools)
+      cancellingRef.current = false
+      setCancelling(false)
+      decisionsRef.current = {}
+      setDecisions({})
+      try {
+        ws.send(payload)
+        pushPromptHistory(trimmed)
+        bumpContent(true)
+        return true
+      } catch {
+        stopTurn()
+        setChatError('消息发送失败，请检查网络后重试。')
+        return false
+      }
+    },
+    [bumpContent, pushPromptHistory, stopTurn]
+  )
 
-  const resetForInstance = () => {
+  const maybeDrainQueue = useCallback(() => {
+    if (
+      queueRef.current.length === 0 ||
+      connStateRef.current !== 'ready' ||
+      turnActiveRef.current ||
+      remoteBusyRef.current ||
+      cancellingRef.current ||
+      sessionLoadingRef.current
+    ) {
+      return
+    }
+    const [next, ...rest] = queueRef.current
+    queueRef.current = rest
+    setQueuedMessages(rest)
+    sendRawPrompt(
+      next.text,
+      next.mode === 'tool',
+      autoReadRef.current,
+      next.provider,
+      next.model
+    )
+  }, [sendRawPrompt])
+
+  maybeDrainQueueRef.current = maybeDrainQueue
+
+  const handleEvent = useCallback(
+    (event: ServerEvent) => {
+      if (event.type !== 'delta' && event.type !== 'thinking') {
+        flushThinkingBuffer()
+        flushDeltaBuffer()
+      } else if (event.type === 'delta') {
+        flushThinkingBuffer()
+      } else if (event.type === 'thinking') {
+        flushDeltaBuffer()
+      }
+
+      switch (event.type) {
+        case 'history':
+          if (!gotReadyRef.current) {
+            historyRef.current.push({
+              role: event.role,
+              text: event.text,
+              ...(event.tools ? { tools: event.tools } : {}),
+              ...(event.thinking !== undefined ? { thinking: event.thinking } : {}),
+              ...(event.usage ? { usage: event.usage } : {})
+            })
+          }
+          return
+        case 'ready': {
+          if (!gotReadyRef.current) {
+            gotReadyRef.current = true
+            rebuildTurnsFromHistory(historyRef.current)
+            historyRef.current = []
+          }
+          stopTurn()
+          decisionsRef.current = {}
+          setDecisions({})
+          remoteBusyRef.current = event.busy
+          setRemoteBusy(event.busy)
+          if (event.provider) {
+            activeProviderRef.current = event.provider
+            setActiveProvider(event.provider)
+            if (instanceRef.current) {
+              writeStorage(`chat-provider:${instanceRef.current}`, event.provider)
+            }
+          }
+          if (event.model !== undefined) {
+            activeModelRef.current = event.model
+            setActiveModel(event.model)
+          }
+          connStateRef.current = 'ready'
+          setConnState('ready')
+          setNote('')
+          reconnectAttemptRef.current = 0
+          clearReconnectTimer()
+
+          // Auto-request available CLI providers right after receiving ready
+          try {
+            socketRef.current?.send(JSON.stringify({ type: 'providers' }))
+          } catch {
+            // ignore transient send errors
+          }
+
+          if (reloadingSessionRef.current) {
+            selectedGotReadyRef.current = true
+            if (selectedGotSessionsRef.current) finishSessionLoad()
+          }
+          bumpContent(true)
+          return
+        }
+        case 'providers': {
+          providersRef.current = event.items
+          setProviders(event.items)
+          const current = activeProviderRef.current
+          const match = event.items.find((p) => p.id === current)
+          if ((!match || !match.available) && event.items.some((p) => p.available)) {
+            const firstAvailable = event.items.find((p) => p.available)
+            if (firstAvailable) {
+              activeProviderRef.current = firstAvailable.id
+              setActiveProvider(firstAvailable.id)
+            }
+          }
+          return
+        }
+        case 'user':
+          if (remoteBusyRef.current) return
+          if (pendingEchoRef.current !== null) {
+            pendingEchoRef.current = null
+            setPendingEcho(null)
+            setDraft('')
+          }
+          turnActiveRef.current = true
+          setTurnActive(true)
+          cancellingRef.current = false
+          setCancelling(false)
+          setStreamingKey(null)
+          activeTextKeyRef.current = null
+          activeThinkingKeyRef.current = null
+          decisionsRef.current = {}
+          setDecisions({})
+          {
+            const turn: ChatTurn = {
+              id: `turn-${++itemSeqRef.current}`,
+              userText: event.text,
+              parts: [],
+              live: true
+            }
+            activeTurnIdRef.current = turn.id
+            updateTurns((prev) => [...prev, turn])
+          }
+          bumpContent(true)
+          return
+        case 'delta':
+          enqueueDelta(event.text)
+          return
+        case 'thinking':
+          enqueueThinking(event.text)
+          return
+        case 'tool':
+          handleToolEvent(event.tool)
+          return
+        case 'done': {
+          const wasCancelled = cancellingRef.current
+          stopTurn()
+          remoteBusyRef.current = false
+          setRemoteBusy(false)
+          const targetId = activeTurnIdRef.current
+          if (targetId) {
+            updateTurns((prev) => {
+              const idx = prev.findIndex((t) => t.id === targetId)
+              if (idx < 0) return prev
+              const next = prev.slice()
+              next[idx] = {
+                ...next[idx],
+                live: false,
+                ...(event.usage ? { usage: event.usage } : {})
+              }
+              return next
+            })
+          }
+          bumpContent(false)
+          if (!wasCancelled) {
+            window.setTimeout(() => maybeDrainQueueRef.current(), 60)
+          }
+          return
+        }
+        case 'error':
+          stopTurn()
+          if (event.reason === 'unauthorized') {
+            handleUnauthorized()
+            return
+          }
+          if (!gotReadyRef.current) {
+            detach(event.message, 'error', true)
+            return
+          }
+          if (resettingRef.current) {
+            resettingRef.current = false
+            setResetting(false)
+            setResetError(event.message)
+            return
+          }
+          setChatError(event.message)
+          {
+            const targetId = activeTurnIdRef.current
+            if (targetId) {
+              updateTurns((prev) => {
+                const idx = prev.findIndex((t) => t.id === targetId)
+                if (idx < 0) return prev
+                const next = prev.slice()
+                next[idx] = { ...next[idx], error: event.message, live: false }
+                return next
+              })
+            }
+          }
+          bumpContent(false)
+          return
+        case 'reset':
+          clearConversation()
+          resettingRef.current = false
+          setResetting(false)
+          setResetError('')
+          setMenuError('')
+          resetSuccessCbRef.current?.()
+          resetSuccessCbRef.current = null
+          bumpContent(true)
+          return
+        case 'busy':
+          stopTurn()
+          remoteBusyRef.current = true
+          setRemoteBusy(true)
+          if (resettingRef.current) {
+            resettingRef.current = false
+            setResetting(false)
+            setResetError('当前会话正在其他窗口中回复。')
+          }
+          bumpContent(false)
+          return
+        case 'sessions':
+          handleSessions(event.active, event.items)
+          return
+        case 'selected':
+          handleSelected(event.id)
+          return
+        case 'management_error':
+          handleManagementError(event.message)
+          return
+      }
+    },
+    [
+      bumpContent,
+      clearConversation,
+      clearReconnectTimer,
+      detach,
+      enqueueDelta,
+      enqueueThinking,
+      finishSessionLoad,
+      flushDeltaBuffer,
+      flushThinkingBuffer,
+      handleManagementError,
+      handleSelected,
+      handleSessions,
+      handleToolEvent,
+      handleUnauthorized,
+      rebuildTurnsFromHistory,
+      stopTurn,
+      updateTurns
+    ]
+  )
+
+  const connect = useCallback(
+    (manual = true) => {
+      clearReconnectTimer()
+      if (manual) reconnectAttemptRef.current = 0
+      closeSocket()
+      historyRef.current = []
+      gotReadyRef.current = false
+      setNote('')
+      setChatError('')
+      stopTurn()
+      remoteBusyRef.current = false
+      setRemoteBusy(false)
+      awaitingInitialSessionsRef.current = true
+      reloadingSessionRef.current = false
+      autoSelectPendingRef.current = false
+      pendingDeleteIdRef.current = null
+      selectedGotReadyRef.current = false
+      selectedGotSessionsRef.current = false
+      sessionLoadingRef.current = true
+      setSessionLoading(true)
+      menuPendingRef.current = false
+      setMenuPending(false)
+      setMenuError('')
+      decisionsRef.current = {}
+      setDecisions({})
+      resettingRef.current = false
+      setResetting(false)
+      setResetError('')
+      connStateRef.current = 'connecting'
+      setConnState('connecting')
+
+      const name = instanceRef.current
+      if (!name) {
+        connStateRef.current = 'offline'
+        setConnState('offline')
+        sessionLoadingRef.current = false
+        setSessionLoading(false)
+        awaitingInitialSessionsRef.current = false
+        setNote('未选择实例。')
+        return
+      }
+
+      const token = useServerStore.getState().session
+      if (!token) {
+        connStateRef.current = 'unauthorized'
+        setConnState('unauthorized')
+        sessionLoadingRef.current = false
+        setSessionLoading(false)
+        awaitingInitialSessionsRef.current = false
+        setNote('请先登录。')
+        return
+      }
+
+      let ws: WebSocket
+      try {
+        ws = new WebSocket(wsUrl(name))
+      } catch {
+        connStateRef.current = 'offline'
+        setConnState('offline')
+        sessionLoadingRef.current = false
+        setSessionLoading(false)
+        awaitingInitialSessionsRef.current = false
+        setNote('无法建立对话连接，正在重试…')
+        scheduleReconnect()
+        return
+      }
+
+      const id = ++seqRef.current
+      socketRef.current = ws
+      socketNameRef.current = name
+      const isStale = () =>
+        unmountedRef.current ||
+        id !== seqRef.current ||
+        socketRef.current !== ws ||
+        socketNameRef.current !== instanceRef.current
+
+      ws.onopen = () => {
+        if (isStale()) return
+        try {
+          ws.send(JSON.stringify({ type: 'auth', session: useServerStore.getState().session }))
+          ws.send(JSON.stringify({ type: 'sessions' }))
+        } catch {
+          detach('对话连接鉴权失败。', 'offline', true)
+        }
+      }
+      ws.onmessage = (event: MessageEvent) => {
+        if (isStale()) return
+        const parsed = parseServerEvent(event.data)
+        if (parsed) handleEvent(parsed)
+      }
+      ws.onerror = () => {
+        if (!isStale() && connStateRef.current !== 'unauthorized') {
+          detach('连接异常，正在重连…', 'error', true)
+        }
+      }
+      ws.onclose = () => {
+        if (isStale()) return
+        detach(
+          connStateRef.current === 'connecting'
+            ? '无法连接到对话服务，正在重连…'
+            : '连接已断开，正在重连…',
+          'offline',
+          true
+        )
+      }
+    },
+    [clearReconnectTimer, closeSocket, detach, handleEvent, scheduleReconnect, stopTurn]
+  )
+
+  connectFnRef.current = connect
+
+  // Lifecycle: reconnect on instanceName or sessionToken change
+  useEffect(() => {
+    unmountedRef.current = false
     clearReconnectTimer()
     closeSocket()
     clearConversation()
-    gotReady = false
-    draft.value = ''
-    note.value = ''
-    resetting.value = false
-    resetError.value = ''
-    sessionLoading.value = true
-    menuPending.value = false
-    menuError.value = ''
-    sessions.value = []
-    activeSession.value = ''
-    serverActive = ''
-    awaitingInitialSessions = false
-    reloadingSession = false
-    autoSelectPending = false
-    pendingDeleteId = null
-    selectedGotReady = false
-    selectedGotSessions = false
-    drafts.clear()
-    queue.value = []
-    reconnectAttempt.value = 0
-    mode.value = readMode(instanceName.value)
-    autoRead.value = readAutoRead(instanceName.value)
-    promptHistory.value = readPromptHistory(instanceName.value)
-  }
+    gotReadyRef.current = false
+    setDraft('')
+    setNote('')
+    setResetting(false)
+    setResetError('')
+    setSessionLoading(true)
+    setMenuPending(false)
+    setMenuError('')
+    setSessions([])
+    setActiveSessionId('')
+    serverActiveRef.current = ''
+    draftsMapRef.current.clear()
+    setQueuedMessages([])
+    reconnectAttemptRef.current = 0
+    setToolsEnabledState(readToolsEnabled(instanceName))
+    setAutoReadEnabledState(readAutoRead(instanceName))
+    setActiveProvider(readSavedProvider(instanceName))
+    setActiveModel(readSavedModel(instanceName))
+    setPromptHistory(readPromptHistory(instanceName))
 
-  const pushPromptHistory = (text: string) => {
+    if (instanceName && sessionToken) {
+      connect(true)
+    }
+
+    const onOnline = () => {
+      if (connStateRef.current === 'offline' || connStateRef.current === 'error') {
+        connect(true)
+      }
+    }
+    const onVisibility = () => {
+      if (!document.hidden && (connStateRef.current === 'offline' || connStateRef.current === 'error')) {
+        connect(true)
+      }
+    }
+
+    window.addEventListener('online', onOnline)
+    document.addEventListener('visibilitychange', onVisibility)
+
+    return () => {
+      unmountedRef.current = true
+      window.removeEventListener('online', onOnline)
+      document.removeEventListener('visibilitychange', onVisibility)
+      clearReconnectTimer()
+      clearDeltaTimer()
+      clearThinkingTimer()
+      closeSocket()
+    }
+  }, [clearConversation, clearDeltaTimer, clearReconnectTimer, clearThinkingTimer, closeSocket, connect, instanceName, sessionToken])
+
+  const setToolsEnabled = useCallback((enabled: boolean) => {
+    toolsEnabledRef.current = enabled
+    setToolsEnabledState(enabled)
+    if (instanceRef.current) {
+      writeStorage(`chat-mode:${instanceRef.current}`, enabled ? 'tool' : '')
+    }
+  }, [])
+
+  const setAutoReadEnabled = useCallback((enabled: boolean) => {
+    autoReadRef.current = enabled
+    setAutoReadEnabledState(enabled)
+    if (instanceRef.current) {
+      writeStorage(`chat-auto-read:${instanceRef.current}`, enabled ? '1' : '')
+    }
+  }, [])
+
+  const setProvider = useCallback((id: ProviderId) => {
+    if (!isProviderId(id)) return
+    activeProviderRef.current = id
+    setActiveProvider(id)
+    if (instanceRef.current) {
+      writeStorage(`chat-provider:${instanceRef.current}`, id)
+    }
+  }, [])
+
+  const setModel = useCallback((model: string) => {
+    const trimmed = model.trim()
+    activeModelRef.current = trimmed
+    setActiveModel(trimmed)
+    if (instanceRef.current) {
+      writeStorage(`chat-model:${instanceRef.current}`, trimmed)
+    }
+  }, [])
+
+  const refreshProviders = useCallback(() => {
+    const ws = socketRef.current
+    if (!ws || connStateRef.current !== 'ready') return
+    try {
+      ws.send(JSON.stringify({ type: 'providers' }))
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  const sendMessage = useCallback(
+    (
+      text: string,
+      opts?: { tools?: boolean; autoRead?: boolean; provider?: ProviderId; model?: string }
+    ): boolean => {
+      const trimmed = text.trim()
+      if (!trimmed) return false
+      if (
+        connStateRef.current !== 'ready' ||
+        sessionLoadingRef.current ||
+        resettingRef.current ||
+        turnActiveRef.current ||
+        remoteBusyRef.current ||
+        cancellingRef.current ||
+        pendingEchoRef.current !== null
+      ) {
+        return false
+      }
+      const chosenProvider = opts?.provider ?? activeProviderRef.current
+      const info = providersRef.current.find((p) => p.id === chosenProvider)
+      const capTools = info ? info.capabilities.tools : true
+      const useTools = capTools && (opts?.tools ?? toolsEnabledRef.current)
+      const useAutoRead = useTools && (opts?.autoRead ?? autoReadRef.current)
+      return sendRawPrompt(trimmed, useTools, useAutoRead, chosenProvider, opts?.model)
+    },
+    [sendRawPrompt]
+  )
+
+  const queueMessage = useCallback((text: string): boolean => {
     const trimmed = text.trim()
-    if (!trimmed) return
-    const next = [trimmed, ...promptHistory.value.filter((item) => item !== trimmed)].slice(
-      0,
-      MAX_PROMPT_HISTORY
-    )
-    promptHistory.value = next
-    if (instanceName.value) {
-      writeStorage(`chat-history:${instanceName.value}`, JSON.stringify(next))
-    }
-  }
-
-  const setMode = (next: ChatMode) => {
-    mode.value = next
-    if (instanceName.value) {
-      writeStorage(`chat-mode:${instanceName.value}`, next === 'tool' ? 'tool' : '')
-    }
-  }
-
-  const setAutoRead = (next: boolean) => {
-    autoRead.value = next
-    if (instanceName.value) {
-      writeStorage(`chat-auto-read:${instanceName.value}`, next ? '1' : '')
-    }
-  }
-
-  const submit = (overrideText?: string): boolean => {
-    const text = (overrideText ?? draft.value).trim()
-    if (!text) return false
-    if (!canType.value || turnActive.value || remoteBusy.value || cancelling.value) return false
-    return sendRawPrompt(text, mode.value === 'tool')
-  }
-
-  const enqueuePrompt = (overrideText?: string): boolean => {
-    const text = (overrideText ?? draft.value).trim()
-    if (!text || queue.value.length >= MAX_QUEUE_ITEMS) return false
-    const byteLen = encoder.encode(text).byteLength
+    if (!trimmed || queueRef.current.length >= MAX_QUEUE_ITEMS) return false
+    const byteLen = encoderRef.current!.encode(trimmed).byteLength
     if (byteLen > CHAT_MAX_BYTES) return false
-    queue.value = [
-      ...queue.value,
+    const next: QueuedPrompt[] = [
+      ...queueRef.current,
       {
-        id: `q-${++itemSeq}`,
-        text,
-        mode: mode.value,
+        id: `q-${++itemSeqRef.current}`,
+        text: trimmed,
+        mode: toolsEnabledRef.current ? 'tool' : 'chat',
+        provider: activeProviderRef.current,
+        ...(activeModelRef.current ? { model: activeModelRef.current } : {}),
         createdAt: Date.now()
       }
     ]
-    if (overrideText === undefined) draft.value = ''
+    queueRef.current = next
+    setQueuedMessages(next)
     return true
-  }
+  }, [])
 
-  const removeQueued = (id: string) => {
-    queue.value = queue.value.filter((item) => item.id !== id)
-  }
+  const removeQueued = useCallback((id: string) => {
+    const next = queueRef.current.filter((item) => item.id !== id)
+    queueRef.current = next
+    setQueuedMessages(next)
+  }, [])
 
-  const moveQueued = (id: string, dir: -1 | 1) => {
-    const index = queue.value.findIndex((item) => item.id === id)
+  const moveQueued = useCallback((id: string, dir: -1 | 1) => {
+    const list = queueRef.current
+    const index = list.findIndex((item) => item.id === id)
     if (index < 0) return
     const target = index + dir
-    if (target < 0 || target >= queue.value.length) return
-    const copy = [...queue.value]
+    if (target < 0 || target >= list.length) return
+    const copy = list.slice()
     const [moved] = copy.splice(index, 1)
     copy.splice(target, 0, moved)
-    queue.value = copy
-  }
+    queueRef.current = copy
+    setQueuedMessages(copy)
+  }, [])
 
-  const editQueued = (id: string) => {
-    const item = queue.value.find((entry) => entry.id === id)
-    if (!item) return
-    queue.value = queue.value.filter((entry) => entry.id !== id)
-    draft.value = draft.value.trim() ? `${draft.value.trim()}\n${item.text}` : item.text
-    setMode(item.mode)
-  }
+  const editQueued = useCallback(
+    (id: string, nextText?: string) => {
+      const list = queueRef.current
+      const item = list.find((entry) => entry.id === id)
+      if (!item) return
+      if (nextText !== undefined) {
+        const trimmed = nextText.trim()
+        if (!trimmed) {
+          removeQueued(id)
+          return
+        }
+        const next = list.map((entry) => (entry.id === id ? { ...entry, text: trimmed } : entry))
+        queueRef.current = next
+        setQueuedMessages(next)
+        return
+      }
+      const next = list.filter((entry) => entry.id !== id)
+      queueRef.current = next
+      setQueuedMessages(next)
+      setDraft((prev) => (prev.trim() ? `${prev.trim()}\n${item.text}` : item.text))
+      setToolsEnabled(item.mode === 'tool')
+    },
+    [removeQueued, setToolsEnabled]
+  )
 
-  const cancel = () => {
-    if (!turnActive.value || cancelling.value) return
-    const ws = socket
-    if (!ws || state.value !== 'ready' || socketName !== instanceName.value) return
-    cancelling.value = true
+  const sendQueuedNow = useCallback(
+    (id: string): boolean => {
+      const item = queueRef.current.find((entry) => entry.id === id)
+      if (!item) return false
+      if (turnActiveRef.current || remoteBusyRef.current) return false
+      const next = queueRef.current.filter((entry) => entry.id !== id)
+      queueRef.current = next
+      setQueuedMessages(next)
+      return sendRawPrompt(
+        item.text,
+        item.mode === 'tool',
+        autoReadRef.current,
+        item.provider,
+        item.model
+      )
+    },
+    [sendRawPrompt]
+  )
+
+  const cancelTurn = useCallback(() => {
+    if (!turnActiveRef.current || cancellingRef.current) return
+    const ws = socketRef.current
+    if (!ws || connStateRef.current !== 'ready' || socketNameRef.current !== instanceRef.current) {
+      return
+    }
+    cancellingRef.current = true
+    setCancelling(true)
     try {
       ws.send(JSON.stringify({ type: 'cancel' }))
     } catch {
-      cancelling.value = false
-      chatError.value = '停止请求发送失败，请检查连接后重试。'
+      cancellingRef.current = false
+      setCancelling(false)
+      setChatError('发送停止请求失败。')
     }
-  }
+  }, [])
 
-  const isToolDisabled = (part: TurnToolPart): boolean => {
-    if (!part.live || part.aborted || decisions.value[part.tool.id]) return true
-    if (part.tool.status !== 'pending') return true
-    if (
-      !turnActive.value ||
-      !toolTurn.value ||
-      cancelling.value ||
-      remoteBusy.value ||
-      sessionLoading.value ||
-      resetting.value
-    ) {
-      return true
-    }
-    return state.value !== 'ready'
-  }
+  const isToolPartDisabled = useCallback(
+    (part: TurnToolPart): boolean => {
+      if (!part.live || part.aborted || decisions[part.tool.id]) return true
+      if (part.tool.status !== 'pending') return true
+      if (
+        !turnActive ||
+        !toolTurn ||
+        cancelling ||
+        remoteBusy ||
+        sessionLoading ||
+        resetting
+      ) {
+        return true
+      }
+      return connState !== 'ready'
+    },
+    [cancelling, connState, decisions, remoteBusy, resetting, sessionLoading, toolTurn, turnActive]
+  )
 
-  const decideTool = (raw: unknown) => {
-    const decision = parseToolDecision(raw)
-    if (!decision) return
-    let target: TurnToolPart | undefined
-    for (let i = turns.value.length - 1; i >= 0 && !target; i -= 1) {
-      for (const part of turns.value[i].parts) {
-        if (part.kind === 'tool' && part.live && part.tool.id === decision.id) {
-          target = part
-          break
+  const decideTool = useCallback(
+    (id: string, allow: boolean) => {
+      const decision = parseToolDecision({ id, allow })
+      if (!decision) return
+      let target: TurnToolPart | undefined
+      for (let i = turnsRef.current.length - 1; i >= 0 && !target; i -= 1) {
+        for (const part of turnsRef.current[i].parts) {
+          if (part.kind === 'tool' && part.live && part.tool.id === decision.id) {
+            target = part
+            break
+          }
         }
       }
-    }
-    if (!target || isToolDisabled(target) || decisions.value[decision.id]) return
-    const ws = socket
-    if (!ws || state.value !== 'ready' || socketName !== instanceName.value) return
-    decisions.value = { ...decisions.value, [decision.id]: true }
-    try {
-      ws.send(JSON.stringify(decisionPayload(decision.id, decision.allow)))
-    } catch {
-      target.aborted = true
-      chatError.value = '审批结果发送失败，请检查连接后重试。'
-    }
-  }
+      if (!target || decisionsRef.current[decision.id]) return
+      if (
+        !target.live ||
+        target.aborted ||
+        target.tool.status !== 'pending' ||
+        !turnActiveRef.current ||
+        !toolTurnRef.current ||
+        cancellingRef.current ||
+        remoteBusyRef.current ||
+        sessionLoadingRef.current ||
+        resettingRef.current ||
+        connStateRef.current !== 'ready'
+      ) {
+        return
+      }
+      const ws = socketRef.current
+      if (!ws || socketNameRef.current !== instanceRef.current) return
+      const nextDecisions = { ...decisionsRef.current, [decision.id]: true }
+      decisionsRef.current = nextDecisions
+      setDecisions(nextDecisions)
+      try {
+        ws.send(JSON.stringify(decisionPayload(decision.id, decision.allow)))
+      } catch {
+        setChatError('发送工具审批结果失败。')
+      }
+    },
+    []
+  )
 
-  const sendMenuCommand = (raw: unknown): boolean => {
-    const command: MenuCommand | null = parseMenuCommand(raw)
-    if (!command) {
-      menuError.value = '无效的会话管理命令。'
-      return false
-    }
-    if (command.type === 'reset') {
-      return requestReset()
-    }
-    if (menuDisabled.value) {
-      menuError.value = '当前暂时无法管理会话，请稍后再试。'
-      return false
-    }
-    menuError.value = ''
-    const ws = socket
-    if (!ws || state.value !== 'ready' || socketName !== instanceName.value) {
-      menuError.value = '当前未连接对话服务，请先重连。'
-      return false
-    }
-    const exists = (id: string) => sessions.value.some((item) => item.id === id)
-    let frame: Record<string, unknown>
-    let lockSession = false
-    switch (command.type) {
-      case 'sessions':
-        frame = { type: 'sessions' }
-        break
-      case 'create':
-        frame = { type: 'create', title: command.title }
-        lockSession = true
-        break
-      case 'select':
-        if (!exists(command.id)) {
-          menuError.value = '未找到要切换的会话。'
-          return false
+  const sendMenuFrame = useCallback(
+    (frame: Record<string, unknown>, lockSession = false, deleteId: string | null = null): boolean => {
+      if (
+        connStateRef.current !== 'ready' ||
+        sessionLoadingRef.current ||
+        menuPendingRef.current ||
+        turnActiveRef.current ||
+        cancellingRef.current ||
+        resettingRef.current
+      ) {
+        setMenuError('当前暂时无法修改会话。')
+        return false
+      }
+      const ws = socketRef.current
+      if (!ws || socketNameRef.current !== instanceRef.current) {
+        setMenuError('尚未连接到对话服务。')
+        return false
+      }
+      setMenuError('')
+      menuPendingRef.current = true
+      setMenuPending(true)
+      if (lockSession) {
+        sessionLoadingRef.current = true
+        setSessionLoading(true)
+      }
+      if (deleteId) pendingDeleteIdRef.current = deleteId
+      try {
+        ws.send(JSON.stringify(frame))
+        return true
+      } catch {
+        menuPendingRef.current = false
+        setMenuPending(false)
+        if (lockSession) {
+          sessionLoadingRef.current = false
+          setSessionLoading(false)
         }
-        frame = { type: 'select', id: command.id }
-        lockSession = true
-        break
-      case 'rename':
-        if (!exists(command.id)) {
-          menuError.value = '未找到要重命名的会话。'
-          return false
-        }
-        frame = { type: 'rename', id: command.id, title: command.title }
-        break
-      case 'delete':
-        if (!exists(command.id)) {
-          menuError.value = '未找到要删除的会话。'
-          return false
-        }
-        if (command.id === 'main') {
-          menuError.value = '主会话不可删除。'
-          return false
-        }
-        frame = { type: 'delete', id: command.id }
-        lockSession = true
-        pendingDeleteId = command.id
-        break
-    }
-    menuPending.value = true
-    if (lockSession) sessionLoading.value = true
-    try {
-      ws.send(JSON.stringify(frame))
-      return true
-    } catch {
-      menuPending.value = false
-      if (lockSession) sessionLoading.value = false
-      pendingDeleteId = null
-      menuError.value = '发送会话管理请求失败，请检查连接后重试。'
-      return false
-    }
-  }
+        pendingDeleteIdRef.current = null
+        setMenuError('发送会话操作请求失败。')
+        return false
+      }
+    },
+    []
+  )
 
-  const requestReset = (onSuccess?: () => void): boolean => {
-    if (!canReset.value || resetting.value) return false
-    const ws = socket
-    if (!ws || state.value !== 'ready' || socketName !== instanceName.value) return false
-    resetting.value = true
-    resetError.value = ''
-    resetSuccessCallback = onSuccess ?? null
+  const selectSession = useCallback(
+    (id: string): boolean => {
+      if (!sessionsRef.current.some((item) => item.id === id)) {
+        setMenuError('未找到该会话。')
+        return false
+      }
+      if (id === activeSessionRef.current) return true
+      return sendMenuFrame({ type: 'select', id }, true)
+    },
+    [sendMenuFrame]
+  )
+
+  const createSession = useCallback(
+    (title: string, provider?: ProviderId, model?: string): boolean => {
+      const cleanTitle = title.trim()
+      if (!cleanTitle || Array.from(cleanTitle).length > 60) {
+        setMenuError('会话标题需为 1–60 个字符。')
+        return false
+      }
+      const frame: Record<string, unknown> = { type: 'create', title: cleanTitle }
+      const chosenProvider = provider ?? activeProviderRef.current
+      if (chosenProvider && isProviderId(chosenProvider)) frame.provider = chosenProvider
+      const chosenModel = (model ?? activeModelRef.current).trim()
+      if (chosenModel && isModelId(chosenModel)) frame.model = chosenModel
+      return sendMenuFrame(frame, true)
+    },
+    [sendMenuFrame]
+  )
+
+  const renameSession = useCallback(
+    (id: string, title: string): boolean => {
+      if (!sessionsRef.current.some((item) => item.id === id)) {
+        setMenuError('未找到该会话。')
+        return false
+      }
+      const cleanTitle = title.trim()
+      if (!cleanTitle || Array.from(cleanTitle).length > 60) {
+        setMenuError('会话标题需为 1–60 个字符。')
+        return false
+      }
+      return sendMenuFrame({ type: 'rename', id, title: cleanTitle }, false)
+    },
+    [sendMenuFrame]
+  )
+
+  const deleteSession = useCallback(
+    (id: string): boolean => {
+      if (id === 'main') {
+        setMenuError('不能删除主会话。')
+        return false
+      }
+      if (!sessionsRef.current.some((item) => item.id === id)) {
+        setMenuError('未找到该会话。')
+        return false
+      }
+      return sendMenuFrame({ type: 'delete', id }, true, id)
+    },
+    [sendMenuFrame]
+  )
+
+  const resetSession = useCallback((): boolean => {
+    if (
+      connStateRef.current !== 'ready' ||
+      sessionLoadingRef.current ||
+      menuPendingRef.current ||
+      turnActiveRef.current ||
+      cancellingRef.current ||
+      resettingRef.current ||
+      pendingEchoRef.current !== null
+    ) {
+      return false
+    }
+    const ws = socketRef.current
+    if (!ws || socketNameRef.current !== instanceRef.current) return false
+    resettingRef.current = true
+    setResetting(true)
+    setResetError('')
     try {
       ws.send(JSON.stringify({ type: 'reset' }))
       return true
     } catch {
-      resetting.value = false
-      resetSuccessCallback = null
-      resetError.value = '清空请求发送失败，请稍后重试。'
+      resettingRef.current = false
+      setResetting(false)
+      setResetError('发送清空请求失败。')
       return false
     }
-  }
+  }, [])
 
-  const activeSessionTitle = computed(() => {
-    const found = sessions.value.find((item) => item.id === activeSession.value)
-    return found?.title || (activeSession.value === 'main' ? '主会话' : activeSession.value || '对话')
-  })
+  const clearError = useCallback(() => {
+    setChatError('')
+    setMenuError('')
+    setResetError('')
+  }, [])
 
-  const statusLabel = computed(() => {
-    if (state.value !== 'ready') return STATE_LABELS[state.value]
-    if (sessionLoading.value) return '加载会话中'
-    if (remoteBusy.value) return '其他窗口占用中'
-    if (!turnActive.value) return '已连接'
-    if (cancelling.value) return '停止中'
-    return pendingEcho.value !== null ? '发送中' : '回复中'
-  })
+  const connected = connState === 'ready'
+  const connecting = connState === 'connecting'
+  const busy = turnActive || remoteBusy
+  const streaming = streamingKey !== null || turnActive
 
-  const busy = computed(() => turnActive.value || remoteBusy.value)
-  const canType = computed(
-    () => state.value === 'ready' && !sessionLoading.value && !resetting.value && pendingEcho.value === null
-  )
-  const canChooseMode = computed(
-    () => canType.value && !turnActive.value && !remoteBusy.value && !cancelling.value
-  )
-  const canReset = computed(
-    () =>
-      state.value === 'ready' &&
-      !sessionLoading.value &&
-      !menuPending.value &&
-      !turnActive.value &&
-      !cancelling.value &&
-      !resetting.value &&
-      pendingEcho.value === null
-  )
-  const menuDisabled = computed(
-    () =>
-      state.value !== 'ready' ||
-      sessionLoading.value ||
-      menuPending.value ||
-      turnActive.value ||
-      cancelling.value ||
-      resetting.value
+  const statusText = useMemo(() => {
+    if (connState !== 'ready') return STATE_LABELS[connState]
+    if (sessionLoading) return '正在加载会话…'
+    if (remoteBusy) return '其他窗口正在回复'
+    if (!turnActive) {
+      const label =
+        providers.find((p) => p.id === activeProvider)?.label || PROVIDER_LABELS[activeProvider]
+      return `${label} · 就绪`
+    }
+    if (cancelling) return '正在停止…'
+    return pendingEcho !== null ? '发送中…' : '回复中…'
+  }, [activeProvider, cancelling, connState, pendingEcho, providers, remoteBusy, sessionLoading, turnActive])
+
+  const error = useMemo(
+    () => chatError || menuError || resetError || (connState !== 'ready' && connState !== 'connecting' ? note : '') || null,
+    [chatError, connState, menuError, note, resetError]
   )
 
-  const pendingTools = computed<TurnToolPart[]>(() => {
+  const activeSessionTitle = useMemo(() => {
+    const found = sessions.find((item) => item.id === activeSessionId)
+    return found?.title || (activeSessionId === 'main' ? '主会话' : activeSessionId || '对话')
+  }, [activeSessionId, sessions])
+
+  const pendingApprovals = useMemo<TurnToolPart[]>(() => {
     const list: TurnToolPart[] = []
-    for (const turn of turns.value) {
+    for (const turn of turns) {
       for (const part of turn.parts) {
         if (
           part.kind === 'tool' &&
           part.live &&
           !part.aborted &&
           part.tool.status === 'pending' &&
-          !decisions.value[part.tool.id]
+          !decisions[part.tool.id]
         ) {
           list.push(part)
         }
       }
     }
     return list
-  })
+  }, [decisions, turns])
 
-  const disabledToolIds = computed<Record<string, boolean>>(() => {
+  const disabledToolIds = useMemo<Record<string, boolean>>(() => {
     const map: Record<string, boolean> = {}
-    for (const turn of turns.value) {
+    for (const turn of turns) {
       for (const part of turn.parts) {
-        if (part.kind === 'tool' && isToolDisabled(part)) {
+        if (part.kind === 'tool' && isToolPartDisabled(part)) {
           map[part.tool.id] = true
         }
       }
     }
     return map
-  })
+  }, [isToolPartDisabled, turns])
 
-  const hasAnyMessages = computed(() => turns.value.length > 0)
+  const totalUsage = useMemo(() => sumUsage(turns), [turns])
 
-  const onOnline = () => {
-    if (state.value === 'offline' || state.value === 'error') {
-      connect(true)
-    }
-  }
-
-  const onVisibility = () => {
-    if (!document.hidden && (state.value === 'offline' || state.value === 'error')) {
-      connect(true)
-    }
-  }
-
-  watch(instanceName, () => {
-    resetForInstance()
-    connect(true)
-  })
-
-  onMounted(() => {
-    unmounted = false
-    window.addEventListener('online', onOnline)
-    document.addEventListener('visibilitychange', onVisibility)
-    connect(true)
-  })
-
-  onBeforeUnmount(() => {
-    unmounted = true
-    window.removeEventListener('online', onOnline)
-    document.removeEventListener('visibilitychange', onVisibility)
-    clearReconnectTimer()
-    clearDeltaTimer()
-    closeSocket()
-  })
+  const canType = connState === 'ready' && !sessionLoading && !resetting && pendingEcho === null
+  const canChooseMode = canType && !turnActive && !remoteBusy && !cancelling
+  const canReset =
+    connState === 'ready' &&
+    !sessionLoading &&
+    !menuPending &&
+    !turnActive &&
+    !cancelling &&
+    !resetting &&
+    pendingEcho === null
+  const menuDisabled =
+    connState !== 'ready' ||
+    sessionLoading ||
+    menuPending ||
+    turnActive ||
+    cancelling ||
+    resetting
 
   return {
-    state,
+    // Contract API
+    connected,
+    connecting,
+    statusText,
+    error,
+    busy,
+    streaming,
+    providers,
+    activeProvider,
+    activeModel,
+    sessions,
+    activeSessionId,
+    turns,
+    pendingApprovals,
+    queuedMessages,
+    totalUsage,
+    sendMessage,
+    cancelTurn,
+    decideTool,
+    selectSession,
+    createSession,
+    renameSession,
+    deleteSession,
+    resetSession,
+    setProvider,
+    setModel,
+    refreshProviders,
+    toolsEnabled,
+    setToolsEnabled,
+    autoReadEnabled,
+    setAutoReadEnabled,
+    queueMessage,
+    removeQueued,
+    editQueued,
+    clearError,
+
+    // Extended UI state/actions
+    connState,
     note,
     chatError,
-    turns,
-    streamingKey,
-    pendingEcho,
+    menuError,
+    resetError,
+    sessionLoading,
+    menuPending,
+    resetting,
     turnActive,
     remoteBusy,
     cancelling,
-    toolTurn,
-    mode,
-    autoRead,
-    draft,
-    decisions,
-    sessions,
-    activeSession,
-    activeSessionTitle,
-    sessionLoading,
-    menuPending,
-    menuError,
-    resetting,
-    resetError,
-    queue,
+    pendingEcho,
+    streamingKey,
+    disabledToolIds,
     promptHistory,
-    statusLabel,
-    busy,
+    draft,
+    setDraft,
+    moveQueued,
+    sendQueuedNow,
+    reconnect: () => connect(true),
+    contentTick,
+    contentInstant,
+    resetTick,
     canType,
     canChooseMode,
     canReset,
     menuDisabled,
-    pendingTools,
-    disabledToolIds,
-    hasAnyMessages,
-    contentTick,
-    contentInstant,
-    resetTick,
-    connect,
-    setMode,
-    setAutoRead,
-    submit,
-    enqueuePrompt,
-    removeQueued,
-    moveQueued,
-    editQueued,
-    cancel,
-    decideTool,
-    sendMenuCommand,
-    requestReset,
-    clearChatError: () => {
-      chatError.value = ''
-    },
-    clearMenuError: () => {
-      menuError.value = ''
-    },
-    clearResetError: () => {
-      resetError.value = ''
-    },
-    reusePrompt: (text: string) => {
-      draft.value = text
-    }
+    activeSessionTitle
   }
 }
 

@@ -243,6 +243,15 @@ pub async fn run(args: &[String]) -> Result<i32, Box<dyn std::error::Error>> {
             }
             _ => Err("用法：goldcage-server proxy <get <file> | set <file> <host> <port>>".into()),
         },
+        "reset-password" => {
+            let path = crate::auth::default_auth_path();
+            if crate::auth::reset_auth_file(&path).map_err(|e| e.to_string())? {
+                println!("已清除密码文件：{}，下次访问浏览器时可重新设置密码。", path.display());
+            } else {
+                println!("尚未设置密码文件：{}。", path.display());
+            }
+            Ok(0)
+        }
         other => Err(format!("未知子命令：{other}").into()),
     }
 }

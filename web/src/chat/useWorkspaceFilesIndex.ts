@@ -1,5 +1,5 @@
-import { ref, watch, type Ref } from 'vue'
-import { project } from '../project/api'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { project } from '@/project/api'
 
 interface ListEntry {
   name: string
@@ -27,30 +27,31 @@ const SKIP_DIRS = new Set([
 const MAX_DEPTH = 3
 const MAX_FILES = 400
 
-export function useWorkspaceFilesIndex(instanceName: Ref<string>) {
-  const files = ref<string[]>([])
-  const loading = ref(false)
-  let indexedFor = ''
-  let runSeq = 0
+export function useWorkspaceFilesIndex(instanceName: string) {
+  const [files, setFiles] = useState<string[]>([])
+  const [loading, setLoading] = useState(false)
+  const indexedForRef = useRef('')
+  const runSeqRef = useRef(0)
+  const instanceRef = useRef(instanceName)
+  const loadingRef = useRef(false)
+  const filesRef = useRef<string[]>([])
 
-  const reset = () => {
-    runSeq += 1
-    indexedFor = ''
-    files.value = []
-    loading.value = false
-  }
+  instanceRef.current = instanceName
+  loadingRef.current = loading
+  filesRef.current = files
 
-  const walk = async () => {
-    const target = instanceName.value
+  const walk = useCallback(async () => {
+    const target = instanceRef.current
     if (!target) return
-    const currentSeq = ++runSeq
-    loading.value = true
+    const currentSeq = ++runSeqRef.current
+    loadingRef.current = true
+    setLoading(true)
     const collected: string[] = []
     const queue: Array<{ path: string; depth: number }> = [{ path: '', depth: 0 }]
 
     try {
       while (queue.length > 0 && collected.length < MAX_FILES) {
-        if (currentSeq !== runSeq || instanceName.value !== target) return
+        if (currentSeq !== runSeqRef.current || instanceRef.current !== target) return
         const node = queue.shift()!
         let res: ListResponse
         try {
@@ -58,48 +59,56 @@ export function useWorkspaceFilesIndex(instanceName: Ref<string>) {
         } catch {
           continue
         }
-        if (currentSeq !== runSeq || instanceName.value !== target) return
+        if (currentSeq !== runSeqRef.current || instanceRef.current !== target) return
         for (const entry of res.entries ?? []) {
           if (!entry?.name) continue
           const rel = node.path ? `${node.path}/${entry.name}` : entry.name
           if (entry.kind === 'file') {
             collected.push(rel)
             if (collected.length >= MAX_FILES) break
-          } else if (entry.kind === 'dir' && node.depth < MAX_DEPTH && !SKIP_DIRS.has(entry.name)) {
+          } else if (
+            entry.kind === 'dir' &&
+            node.depth < MAX_DEPTH &&
+            !SKIP_DIRS.has(entry.name)
+          ) {
             queue.push({ path: rel, depth: node.depth + 1 })
           }
         }
       }
       collected.sort((a, b) => a.localeCompare(b))
-      if (currentSeq === runSeq && instanceName.value === target) {
-        files.value = collected
-        indexedFor = target
+      if (currentSeq === runSeqRef.current && instanceRef.current === target) {
+        filesRef.current = collected
+        setFiles(collected)
+        indexedForRef.current = target
       }
     } finally {
-      if (currentSeq === runSeq) {
-        loading.value = false
+      if (currentSeq === runSeqRef.current) {
+        loadingRef.current = false
+        setLoading(false)
       }
     }
-  }
+  }, [])
 
-  const ensureIndexed = () => {
-    if (!instanceName.value || loading.value) return
-    if (indexedFor === instanceName.value && files.value.length > 0) return
+  const ensureIndexed = useCallback(() => {
+    const target = instanceRef.current
+    if (!target || loadingRef.current) return
+    if (indexedForRef.current === target && filesRef.current.length > 0) return
     void walk()
-  }
+  }, [walk])
 
-  const refreshIndex = () => {
-    indexedFor = ''
+  const refreshIndex = useCallback(() => {
+    indexedForRef.current = ''
     void walk()
-  }
+  }, [walk])
 
-  const searchFiles = (query: string, limit = 10): string[] => {
+  const searchFiles = useCallback((query: string, limit = 10): string[] => {
     const q = query.trim().toLowerCase()
-    if (!q) return files.value.slice(0, limit)
+    const list = filesRef.current
+    if (!q) return list.slice(0, limit)
     const exactPrefix: string[] = []
     const baseMatch: string[] = []
     const subMatch: string[] = []
-    for (const file of files.value) {
+    for (const file of list) {
       const lower = file.toLowerCase()
       const base = lower.slice(lower.lastIndexOf('/') + 1)
       if (base.startsWith(q)) exactPrefix.push(file)
@@ -108,9 +117,16 @@ export function useWorkspaceFilesIndex(instanceName: Ref<string>) {
       if (exactPrefix.length >= limit) break
     }
     return [...exactPrefix, ...baseMatch, ...subMatch].slice(0, limit)
-  }
+  }, [])
 
-  watch(instanceName, reset)
+  useEffect(() => {
+    runSeqRef.current += 1
+    indexedForRef.current = ''
+    filesRef.current = []
+    setFiles([])
+    loadingRef.current = false
+    setLoading(false)
+  }, [instanceName])
 
   return {
     files,

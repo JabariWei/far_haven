@@ -5,7 +5,7 @@ use crate::project::{err, files};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use goldcage_protocol::{
-    MAX_HTTP_PREVIEW_BYTES, MAX_PREVIEW_OUTPUT,
+    MAX_HTTP_PREVIEW_BYTES, MAX_PREVIEW_IMAGE_OUTPUT, MAX_PREVIEW_OUTPUT,
     path::{allowed_preview_port, valid_preview_http_path, valid_relative},
 };
 use percent_encoding::{percent_decode, utf8_percent_encode, AsciiSet, CONTROLS};
@@ -20,7 +20,7 @@ const MAX_INLINE_CSS_BYTES: usize = 256 * 1024;
 const MAX_INLINE_CSS_TOTAL: usize = 512 * 1024;
 const MAX_INLINE_IMAGE_BYTES: usize = 256 * 1024;
 const MAX_INLINE_IMAGE_TOTAL: usize = 768 * 1024;
-const MAX_FILE_IMAGE_BYTES: usize = ((MAX_PREVIEW_OUTPUT - 64) / 4) * 3;
+const MAX_FILE_IMAGE_BYTES: usize = ((MAX_PREVIEW_IMAGE_OUTPUT - 128) / 4) * 3;
 const MAX_HTML_DEPTH: usize = 128;
 const MAX_HTML_TAGS: usize = 20_000;
 
@@ -175,6 +175,10 @@ fn image_mime_for_path(path: &str) -> Option<&'static str> {
         Some("image/jpeg")
     } else if lower.ends_with(".webp") {
         Some("image/webp")
+    } else if lower.ends_with(".gif") {
+        Some("image/gif")
+    } else if lower.ends_with(".avif") {
+        Some("image/avif")
     } else {
         None
     }
@@ -208,6 +212,8 @@ fn validate_data_image_uri(raw: &str, max_bytes: usize) -> Option<String> {
         "image/png;base64" => "image/png",
         "image/jpeg;base64" => "image/jpeg",
         "image/webp;base64" => "image/webp",
+        "image/gif;base64" => "image/gif",
+        "image/avif;base64" => "image/avif",
         _ => return None,
     };
     let clean_b64: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
@@ -224,7 +230,11 @@ fn validate_data_image_uri(raw: &str, max_bytes: usize) -> Option<String> {
 fn ok_response(kind: &'static str, content: String) -> Value {
     let out = json!({"ok": true, "kind": kind, "content": content});
     let len = serde_json::to_vec(&out).map(|v| v.len()).unwrap_or(usize::MAX);
-    if len > MAX_PREVIEW_OUTPUT {
+    if kind == "image" {
+        if len > MAX_PREVIEW_IMAGE_OUTPUT {
+            return err("limit", "图片超过 18 MiB 预览上限");
+        }
+    } else if len > MAX_PREVIEW_OUTPUT {
         return err("limit", "预览内容超过 2 MiB 上限");
     }
     out
@@ -326,6 +336,8 @@ fn parse_http_kind(ct_header: &str) -> Option<&'static str> {
         "image/png" => Some("image"),
         "image/jpeg" => Some("image"),
         "image/webp" => Some("image"),
+        "image/gif" => Some("image"),
+        "image/avif" => Some("image"),
         "application/json"
         | "application/xml"
         | "application/javascript"
@@ -344,6 +356,8 @@ fn image_mime_from_ct(ct_header: &str) -> Option<&'static str> {
         "image/png" => Some("image/png"),
         "image/jpeg" => Some("image/jpeg"),
         "image/webp" => Some("image/webp"),
+        "image/gif" => Some("image/gif"),
+        "image/avif" => Some("image/avif"),
         _ => None,
     }
 }
@@ -522,21 +536,31 @@ pub fn op_http(port: u16, raw_path: &str) -> Value {
     let Some(kind) = parse_http_kind(&content_type) else {
         return err("unsupported", "不支持预览该响应类型");
     };
+    let body_limit = if kind == "image" {
+        MAX_FILE_IMAGE_BYTES
+    } else {
+        MAX_HTTP_PREVIEW_BYTES
+    };
+    let limit_msg = if kind == "image" {
+        "图片超过 18 MiB 预览上限"
+    } else {
+        "本地服务响应超过 512 KiB 上限"
+    };
     if let Some(len) = content_length
-        && len > MAX_HTTP_PREVIEW_BYTES
+        && len > body_limit
     {
-        return err("limit", "本地服务响应超过 512 KiB 上限");
+        return err("limit", limit_msg);
     }
     let initial = &raw[header_end..];
     let body = if chunked {
-        match read_chunked_body(&mut stream, initial, deadline, MAX_HTTP_PREVIEW_BYTES) {
+        match read_chunked_body(&mut stream, initial, deadline, body_limit) {
             Ok(b) => b,
             Err(v) => return v,
         }
     } else {
         let mut out = initial.to_vec();
-        if out.len() > MAX_HTTP_PREVIEW_BYTES {
-            return err("limit", "本地服务响应超过 512 KiB 上限");
+        if out.len() > body_limit {
+            return err("limit", limit_msg);
         }
         loop {
             if let Some(exp) = content_length
@@ -550,8 +574,8 @@ pub fn op_http(port: u16, raw_path: &str) -> Value {
             match stream.read(&mut tmp) {
                 Ok(0) => break,
                 Ok(n) => {
-                    if out.len() + n > MAX_HTTP_PREVIEW_BYTES {
-                        return err("limit", "本地服务响应超过 512 KiB 上限");
+                    if out.len() + n > body_limit {
+                        return err("limit", limit_msg);
                     }
                     out.extend_from_slice(&tmp[..n]);
                 }

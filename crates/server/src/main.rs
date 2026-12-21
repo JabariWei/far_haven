@@ -1,3 +1,4 @@
+mod auth;
 mod cli;
 mod compose;
 mod env_file;
@@ -34,16 +35,17 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             return Err(format!("缺少 {file}，请构建 Web 面板并从项目根目录启动").into());
         }
     }
-    let key = env::var("GOLDCAGE_TOKEN")
-        .map_err(|_| "请先设置 GOLDCAGE_TOKEN（用 --generate-token 创建）")?;
-    if !(32..=256).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err("GOLDCAGE_TOKEN 需要 32–256 位可见 ASCII 字符".into());
-    }
+    let env_token = env::var("GOLDCAGE_TOKEN").ok().filter(|s| !s.is_empty());
+    let auth_path = auth::default_auth_path();
+    let auth = auth::AuthStore::load(auth_path, env_token)?;
     let port: u16 = env::var("GOLDCAGE_PORT")
         .unwrap_or_else(|_| "8787".into())
         .parse()?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     println!("FarHaven（远栖） · http://{}", listener.local_addr()?);
-    axum::serve(listener, http::router(key)).await?;
+    if !auth.is_initialized() {
+        println!("首次访问请在浏览器中设置登录密码。");
+    }
+    axum::serve(listener, http::router(auth)).await?;
     Ok(())
 }

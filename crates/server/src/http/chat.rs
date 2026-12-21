@@ -28,6 +28,10 @@ enum ClientFrame {
         tools: Option<bool>,
         #[serde(default, deserialize_with = "present_bool")]
         auto_read: Option<bool>,
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
     },
     Cancel {},
     Reset {},
@@ -35,9 +39,14 @@ enum ClientFrame {
         id: String,
         allow: bool,
     },
+    Providers {},
     Sessions {},
     Create {
         title: String,
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
     },
     Select {
         id: String,
@@ -80,16 +89,29 @@ impl WsProtocol for ChatProto {
                 text,
                 tools,
                 auto_read,
+                provider,
+                model,
             } => ChatCommand::Send {
                 text,
                 tools,
                 auto_read,
+                provider,
+                model,
             },
             ClientFrame::Cancel {} => ChatCommand::Cancel,
             ClientFrame::Reset {} => ChatCommand::Reset,
             ClientFrame::Decision { id, allow } => ChatCommand::Decision { id, allow },
+            ClientFrame::Providers {} => ChatCommand::Providers,
             ClientFrame::Sessions {} => ChatCommand::Sessions,
-            ClientFrame::Create { title } => ChatCommand::Create { title },
+            ClientFrame::Create {
+                title,
+                provider,
+                model,
+            } => ChatCommand::Create {
+                title,
+                provider,
+                model,
+            },
             ClientFrame::Select { id } => ChatCommand::Select { id },
             ClientFrame::Rename { id, title } => ChatCommand::Rename { id, title },
             ClientFrame::Delete { id } => ChatCommand::Delete { id },

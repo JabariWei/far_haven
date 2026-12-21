@@ -5,15 +5,16 @@ pub mod terminal;
 
 pub const MAX_LINE: usize = 64 * 1024;
 pub const MAX_PROJECT_BODY: usize = 4 * 1024 * 1024;
-pub const MAX_PROJECT_OUTPUT: usize = 4 * 1024 * 1024;
+pub const MAX_PROJECT_OUTPUT: usize = 26 * 1024 * 1024;
 pub const MAX_PREVIEW_OUTPUT: usize = 2 * 1024 * 1024;
+pub const MAX_PREVIEW_IMAGE_OUTPUT: usize = 24 * 1024 * 1024;
 pub const MAX_TEXT_BYTES: usize = 512 * 1024;
 pub const MAX_HTTP_PREVIEW_BYTES: usize = 512 * 1024;
 pub const CHAT_MAX_BYTES: usize = 16384;
 pub const MAX_TITLE_CHARS: usize = 60;
 pub const MAX_SESSIONS: usize = 24;
 pub const MAX_HISTORY_TOOLS: usize = 32;
-pub const MAX_HISTORY_THINKING_BYTES: usize = 12 * 1024;
+pub const MAX_HISTORY_THINKING_BYTES: usize = 32 * 1024;
 pub const MAX_HISTORY_TOOL_INPUT_BYTES: usize = 4 * 1024;
 pub const MAX_HISTORY_TOOL_OUTPUT_BYTES: usize = 4 * 1024;
 pub const MAX_COMMIT_MESSAGE_BYTES: usize = 4096;
@@ -24,6 +25,9 @@ pub const MAX_AGENT_EVENT_BYTES: usize = 60 * 1024;
 pub const SESSION_ID_LEN: usize = 32;
 pub const TOOL_NAMES: [&str; 6] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
 pub const READ_ONLY_TOOLS: [&str; 3] = ["Read", "Glob", "Grep"];
+pub const PROVIDER_IDS: [&str; 4] = ["claude", "codex", "antigravity", "opencode"];
+pub const MAX_TOOL_NAME_LEN: usize = 64;
+pub const MAX_MODEL_ID_LEN: usize = 128;
 pub const ALLOWED_PREVIEW_PORTS: [u16; 11] = [
     3001, 4000, 4173, 5000, 5173, 5174, 8000, 8001, 8080, 8081, 8888,
 ];
@@ -53,8 +57,24 @@ pub(crate) fn allowed_keys(
     })
 }
 
-pub(crate) fn valid_tool_name(name: &str) -> bool {
-    TOOL_NAMES.contains(&name)
+pub fn valid_provider_id(id: &str) -> bool {
+    PROVIDER_IDS.contains(&id)
+}
+
+pub fn valid_model_id(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= MAX_MODEL_ID_LEN
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'/' | b'@' | b'-'))
+}
+
+pub fn valid_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_TOOL_NAME_LEN
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'/' | b'-'))
 }
 
 pub fn is_read_only_tool(name: &str) -> bool {
