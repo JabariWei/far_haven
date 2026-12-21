@@ -1,5 +1,5 @@
 /**
- * Transcript windowing math ported from OpenChamber's transcriptWindow.ts.
+ * Transcript windowing math for virtualized message rendering.
  * Uses a 3-viewport near/build horizon and a 6-viewport keep/release horizon
  * while pinning sticky user-prompt heads for any visible or kept turn.
  */

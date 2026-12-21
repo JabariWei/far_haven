@@ -302,7 +302,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
         className="flex h-full min-h-0 w-full select-none flex-col bg-transparent px-2.5 text-[var(--surface-foreground)]"
         aria-label="会话列表"
       >
-        {/* Top 40px OpenChamber Icon Bar */}
+        {/* Top 40px Icon Bar */}
         <header className="flex h-10 shrink-0 items-center justify-between gap-1 px-0.5">
           <div className="flex items-center gap-0.5">
             {onToggleSidebar && !onCloseMobile && (
@@ -529,7 +529,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
           )}
         </div>
 
-        {/* OpenChamber minimal bottom footer: gear icon only (plus reconnect on error) */}
+        {/* Minimal bottom footer: gear icon only (plus reconnect on error) */}
         <footer className="flex h-10 shrink-0 items-center justify-between gap-2 px-0.5 pb-1">
           <button
             type="button"

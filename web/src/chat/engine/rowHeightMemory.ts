@@ -1,6 +1,5 @@
 /**
- * Bounded LRU cache for measured transcript row heights, ported from
- * OpenChamber's rowHeightMemory.ts.
+ * Bounded LRU cache for measured transcript row heights.
  */
 
 const MAX_ENTRIES = 4000

@@ -1,6 +1,6 @@
 /**
- * Turn data model and phase-based tool activity grouping, adapted from
- * OpenChamber's activityGroups.ts for FarHaven's Claude Code tool set.
+ * Turn data model and phase-based tool activity grouping for FarHaven's
+ * multi-CLI tool set.
  */
 import type { HistoryTool, ToolSnapshot, UsageStats } from '../chat-protocol.ts'
 import { parseToolInput } from '../tool-event.ts'

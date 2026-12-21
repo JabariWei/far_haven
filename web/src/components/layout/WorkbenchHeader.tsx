@@ -156,7 +156,7 @@ export function WorkbenchHeader({
   return (
     <Tooltip.Provider delayDuration={200}>
       <header className="flex h-10 shrink-0 select-none items-center justify-between gap-2 pl-2 pr-2 lg:pr-0">
-        {/* Left: collapsed sidebar toggles + OpenChamber minimal title stack */}
+        {/* Left: collapsed sidebar toggles + minimal title stack */}
         <div className="flex min-w-0 items-center gap-1">
           {!sidebarOpen && (
             <div className="mr-1 flex shrink-0 items-center gap-0.5">

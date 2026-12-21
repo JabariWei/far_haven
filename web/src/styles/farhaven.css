@@ -19,7 +19,7 @@
     --font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", "PingFang SC", monospace;
     --font-serif: "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
 
-    /* Semantic typography scale from OpenChamber */
+    /* Semantic typography scale */
     --text-markdown: 0.875rem;
     --text-code: 0.75rem;
     --text-ui-header: 0.875rem;
@@ -31,8 +31,8 @@
     --ui-regular-font-weight: 400;
 
     /* Scrollbars */
-    --oc-scrollbar-thumb: oklch(0.32 0.03 50 / 0.18);
-    --oc-scrollbar-thumb-hover: oklch(0.32 0.03 50 / 0.36);
+    --oc-scrollbar-thumb: oklch(0.32 0.025 220 / 0.18);
+    --oc-scrollbar-thumb-hover: oklch(0.32 0.025 220 / 0.36);
 
     /* Glass surfaces */
     --oc-glass-blur: 22px;
@@ -46,75 +46,75 @@
     --oc-tile-inset-tone: 6%;
     --oc-tile-hover-tone: 7%;
 
-    /* Default OpenChamber Light tokens (synced dynamically by themeStore.ts) */
-    --primary-base: #b35017;
+    /* Default FarHaven Light tokens (晨雾沧海 · synced dynamically by themeStore.ts) */
+    --primary-base: #0f6e7d;
     --primary-foreground: #ffffff;
-    --primary-hover: #9a4310;
-    --primary-active: #85390c;
-    --primary-muted: #b3501780;
+    --primary-hover: #0c5b68;
+    --primary-active: #094853;
+    --primary-muted: #0f6e7d80;
 
-    --surface-background: #fdfcfa;
-    --surface-foreground: #262521;
-    --surface-muted: #f7f6f4;
-    --surface-muted-foreground: #696960;
-    --surface-elevated: #f3f2f0;
-    --surface-subtle: #f0efec;
-    --surface-overlay: #39393420;
+    --surface-background: #f8fafb;
+    --surface-foreground: #172430;
+    --surface-muted: #edf2f6;
+    --surface-muted-foreground: #546575;
+    --surface-elevated: #f2f6f9;
+    --surface-subtle: #e8eff4;
+    --surface-overlay: #17243022;
 
-    --interactive-border: #e5e1debf;
-    --interactive-border-hover: #cbc7c2;
-    --interactive-hover: #0000000a;
-    --interactive-active: #00000014;
-    --interactive-focus-ring: #b3501755;
-    --interactive-selection: #26252120;
-    --interactive-cursor: #393a34;
+    --interactive-border: #d3dfe7cc;
+    --interactive-border-hover: #b4c6d3;
+    --interactive-hover: #0e24380a;
+    --interactive-active: #0e243814;
+    --interactive-focus-ring: #0f6e7d55;
+    --interactive-selection: #0f6e7d24;
+    --interactive-cursor: #0f6e7d;
 
-    --status-error: #b7493f;
-    --status-warning: #886914;
-    --status-success: #517734;
-    --status-info: #2c6ebd;
+    --status-error: #c23e44;
+    --status-warning: #9e6714;
+    --status-success: #1f7a55;
+    --status-info: #1d6fa5;
 
-    --chat-user-message-background: #f3e9e3;
-    --chat-divider: #d8d5d0;
-    --chat-background: #fdfcfa;
+    --chat-user-message-background: #e5f1f4;
+    --chat-divider: #d3dfe7;
+    --chat-background: #f8fafb;
 
-    --markdown-link: #2d7d8c;
-    --markdown-link-hover: #296aa3;
-    --markdown-inline-code: #32613c;
-    --markdown-inline-code-background: #ecebe7;
-    --markdown-blockquote: #6b6b63;
-    --markdown-blockquote-border: #d8d5d0;
-    --markdown-list-marker: #1e754f99;
+    --markdown-link: #0f6e7d;
+    --markdown-link-hover: #0b5360;
+    --markdown-inline-code: #0d5c69;
+    --markdown-inline-code-background: #e8f0f4;
+    --markdown-blockquote: #4d6070;
+    --markdown-blockquote-border: #b8ccd8;
+    --markdown-list-marker: #0f6e7d99;
 
-    --tools-border: #d8d5d073;
-    --tools-icon: #696960;
-    --tools-title: #262521;
-    --tools-description: #696960;
-    --tools-edit-added-background: #1f8a3625;
-    --tools-edit-removed-background: #c4413b25;
+    --tools-border: #cbd8e280;
+    --tools-icon: #546575;
+    --tools-title: #172430;
+    --tools-description: #546575;
+    --tools-edit-added-background: #1f7a5522;
+    --tools-edit-removed-background: #c23e4422;
 
-    --syntax-background: #faf9f7;
-    --syntax-comment: #6c826c;
-    --syntax-keyword: #15764e;
-    --syntax-string: #c25f4b;
-    --syntax-number: #177b8f;
-    --syntax-function: #4e8b18;
-    --syntax-variable: #bb782a;
-    --syntax-type: #0e8294;
-    --syntax-operator: #b94d50;
-    --syntax-diff-added: #1f8a36;
-    --syntax-diff-removed: #c4413b;
-    --syntax-diff-modified: #2d7d8c;
-    --syntax-diff-added-background: #1f8a3625;
-    --syntax-diff-removed-background: #c4413b25;
-    --syntax-diff-modified-background: #2d7d8c20;
+    --syntax-background: #f3f7f9;
+    --syntax-comment: #6d8190;
+    --syntax-keyword: #0f6e7d;
+    --syntax-string: #217a56;
+    --syntax-number: #9c5f18;
+    --syntax-function: #215ca0;
+    --syntax-variable: #2d4a63;
+    --syntax-type: #0e7880;
+    --syntax-operator: #b5454b;
+    --syntax-diff-added: #1f7a55;
+    --syntax-diff-removed: #c23e44;
+    --syntax-diff-modified: #1d6fa5;
+    --syntax-diff-added-background: #1f7a5522;
+    --syntax-diff-removed-background: #c23e4422;
+    --syntax-diff-modified-background: #1d6fa520;
 
     /* Three edge weights */
     --oc-edge-muted: color-mix(in srgb, var(--interactive-border) 40%, transparent);
     --oc-edge: color-mix(in srgb, var(--interactive-border) 70%, transparent);
     --oc-edge-strong: var(--interactive-border);
 
-    /* OpenChamber elevation tokens */
+    /* FarHaven elevation tokens */
     --oc-elevation-ring: rgb(0 0 0 / 0.14);
     --oc-elevation-button:
       0 1px 1.5px 0 rgb(0 0 0 / 0.08),
@@ -133,7 +133,7 @@
       0 4px 10px -2px rgb(0 0 0 / 0.11),
       0 14px 28px -6px rgb(0 0 0 / 0.12);
 
-    /* OpenChamber motion springs */
+    /* FarHaven motion springs */
     --oc-motion-popup-duration: 251ms;
     --oc-motion-popup-easing: linear(0, 0.0186, 0.0657, 0.1307, 0.2056, 0.2848, 0.364, 0.4406, 0.5127, 0.5791, 0.6394, 0.6933, 0.741, 0.7828, 0.819, 0.8501, 0.8767, 0.8992, 0.9182, 0.9341, 0.9473, 0.9581, 0.9671, 0.9743, 0.9802, 0.9849, 0.9887, 0.9917, 0.994, 0.9958, 0.9972, 0.9982, 1);
     --oc-motion-popup-exit-duration: 110ms;
@@ -177,14 +177,14 @@
     --login-error-text: #b42318;
     --login-field-bg: rgba(255, 255, 255, 0.78);
     --login-field-border: rgba(31, 43, 74, 0.24);
-    --login-field-border-hover: rgba(179, 80, 23, 0.58);
+    --login-field-border-hover: color-mix(in srgb, var(--primary-base) 58%, transparent);
     --login-field-placeholder: #55627f;
     --login-focus-border: var(--primary-base);
     --login-focus-ring: color-mix(in srgb, var(--primary-base) 22%, transparent);
     --login-submit-bg: var(--primary-base);
     --login-submit-bg-hover: var(--primary-hover);
     --login-submit-bg-active: var(--primary-active);
-    --login-submit-text: #ffffff;
+    --login-submit-text: var(--primary-foreground);
     --login-submit-shadow: 0 10px 22px color-mix(in srgb, var(--primary-base) 30%, transparent);
     --login-slogan-size: clamp(34px, 3.4vw, 50px);
     --login-lead-size: clamp(15px, 1.2vw, 17px);
@@ -192,8 +192,8 @@
 
   .dark {
     color-scheme: dark;
-    --oc-scrollbar-thumb: oklch(0.85 0.01 80 / 0.16);
-    --oc-scrollbar-thumb-hover: oklch(0.85 0.01 80 / 0.32);
+    --oc-scrollbar-thumb: oklch(0.84 0.02 220 / 0.16);
+    --oc-scrollbar-thumb-hover: oklch(0.84 0.02 220 / 0.32);
 
     --oc-tile-tone: 3%;
     --oc-tile-inset-tone: 4.5%;
@@ -328,7 +328,7 @@
     line-height: 1.45;
   }
 
-  /* OpenChamber recessed tray & floating-card workspace architecture */
+  /* FarHaven recessed tray & floating-card workspace architecture */
   .oc-workspace {
     --oc-shell-default: var(--surface-muted);
     --oc-shell-base: var(--oc-shell-default);
@@ -404,7 +404,7 @@
       0 0 0 1px color-mix(in srgb, var(--primary-base) 30%, transparent);
   }
 
-  /* OpenChamber Settings pill switch */
+  /* FarHaven Settings pill switch */
   .oc-switch {
     position: relative;
     display: inline-flex;
@@ -472,7 +472,7 @@
     color: var(--surface-foreground);
   }
 
-  /* OpenChamber Glass & Elevation Surfaces */
+  /* FarHaven Glass & Elevation Surfaces */
   .oc-glass-popover {
     background-color: var(--surface-elevated);
     box-shadow: var(--oc-elevation-floating);
@@ -570,7 +570,7 @@
     border: 0;
   }
 
-  /* OpenChamber subtle scrollbars */
+  /* FarHaven subtle scrollbars */
   .oc-scroll {
     scrollbar-width: thin;
     scrollbar-color: var(--oc-scrollbar-thumb) transparent;
@@ -686,7 +686,7 @@
   }
 }
 
-/* Global scrollbar fallback matching OpenChamber */
+/* Global scrollbar fallback */
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--oc-scrollbar-thumb) transparent;
@@ -882,7 +882,7 @@
   color: var(--surface-foreground);
 }
 
-/* OpenChamber-style shimmer text for live WorkingStatusPill */
+/* Shimmer text for live WorkingStatusPill */
 @keyframes oc-shimmer {
   0% {
     background-position: 200% center;
@@ -914,7 +914,7 @@
   }
 }
 
-/* OpenChamber-style animated busy dots for streaming reasoning */
+/* Animated busy dots for streaming reasoning */
 @keyframes oc-dot-pulse {
   0%, 80%, 100% {
     opacity: 0.28;

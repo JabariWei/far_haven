@@ -1,5 +1,5 @@
 /**
- * Scroll anchor math ported from OpenChamber's transcriptAnchor.ts.
+ * Scroll anchor math for transcript virtualization.
  * Keeps the user's reading position locked when rows above expand, collapse,
  * mount, or unmount.
  */

@@ -54,7 +54,7 @@ const AUX_KEYS = [
   { label: 'Ctrl+L', seq: '\x0c' }
 ] as const
 
-function buildOpenChamberTerminalTheme(dark: boolean): ITheme {
+function buildFarHavenTerminalTheme(dark: boolean): ITheme {
   const base = terminalTheme(dark)
   if (typeof document === 'undefined') return base
   const cs = getComputedStyle(document.documentElement)
@@ -283,7 +283,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
       macOptionIsMeta: true,
       rightClickSelectsWord: true,
       scrollback: 5000,
-      theme: buildOpenChamberTerminalTheme(dark)
+      theme: buildFarHavenTerminalTheme(dark)
     })
     const fit = new FitAddon()
     instance.loadAddon(fit)
@@ -482,10 +482,10 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
     runCommand
   }))
 
-  // Update xterm colors live whenever OpenChamber theme preset or mode changes
+  // Update xterm colors live whenever FarHaven theme preset or mode changes
   useEffect(() => {
     if (termRef.current) {
-      termRef.current.options.theme = buildOpenChamberTerminalTheme(themeMode === 'dark')
+      termRef.current.options.theme = buildFarHavenTerminalTheme(themeMode === 'dark')
     }
   }, [themeId, themeMode])
 

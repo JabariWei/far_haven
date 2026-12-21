@@ -1,5 +1,5 @@
 /**
- * 4ms idle slice build scheduler ported from OpenChamber's transcriptIdleBuild.ts.
+ * 4ms idle slice build scheduler for transcript rows.
  * Builds urgent visible/sticky slots immediately, then drains offscreen slots in
  * 4ms idle slices ordered closest to the viewport center.
  */

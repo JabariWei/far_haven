@@ -1,7 +1,6 @@
 /**
- * Block-level streaming Markdown commit algorithm ported from OpenChamber's
- * streamTextCommit.ts, extended with CJK sentence boundaries and a block
- * splitter for incremental VNode caching.
+ * Block-level streaming Markdown commit algorithm extended with CJK sentence
+ * boundaries and a block splitter for incremental VNode caching.
  */
 
 const HOLD_MAX_CHARS = 1500

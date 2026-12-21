@@ -91,7 +91,7 @@ export const ChatActivityFold: React.FC<ChatActivityFoldProps> = React.memo(
         onOpenChange={setExpanded}
         className="min-w-0"
       >
-        {/* Borderless inline activity row matching OpenChamber 1:1 */}
+        {/* Borderless inline activity row */}
         <Collapsible.Trigger asChild>
           <button
             type="button"

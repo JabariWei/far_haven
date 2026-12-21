@@ -1,183 +1,186 @@
-import type { OpenChamberTheme, ThemeFamilyId, ThemeFamilyMeta, ThemeMode, ThemeVariantId } from './types'
+import type { FarHavenTheme, ThemeFamilyId, ThemeFamilyMeta, ThemeMode, ThemeVariantId } from './types'
 
-export const THEME_PRESETS: Record<ThemeVariantId, OpenChamberTheme> = {
-  'openchamber-light': {
+export const THEME_PRESETS: Record<ThemeVariantId, FarHavenTheme> = {
+  'farhaven-light': {
     metadata: {
-      id: 'openchamber-light',
-      family: 'openchamber',
-      name: 'OpenChamber',
+      id: 'farhaven-light',
+      family: 'farhaven',
+      name: 'FarHaven（远栖）',
       variant: 'light',
-      description: 'Vitesse syntax on warm paper with Flexoki accents'
+      description: '晨雾沧海与港湾青 · 浅色工作台'
     },
     colors: {
       primary: {
-        base: '#b35017',
+        base: '#0f6e7d',
         foreground: '#ffffff',
-        hover: '#9a4310',
-        active: '#85390c',
-        muted: '#b3501780'
+        hover: '#0c5b68',
+        active: '#094853',
+        muted: '#0f6e7d80'
       },
       surface: {
-        background: '#fdfcfa',
-        foreground: '#262521',
-        muted: '#f7f6f4',
-        mutedForeground: '#696960',
-        elevated: '#f3f2f0',
-        subtle: '#f0efec',
-        overlay: '#39393420'
+        background: '#f8fafb',
+        foreground: '#172430',
+        muted: '#edf2f6',
+        mutedForeground: '#546575',
+        elevated: '#f2f6f9',
+        subtle: '#e8eff4',
+        overlay: '#17243022'
       },
       interactive: {
-        border: '#e5e1debf',
-        selection: '#26252120',
-        borderHover: '#cbc7c2',
-        focusRing: '#b3501755',
-        cursor: '#393a34',
-        hover: '#0000000a',
-        active: '#00000014'
+        border: '#d3dfe7cc',
+        selection: '#0f6e7d24',
+        borderHover: '#b4c6d3',
+        focusRing: '#0f6e7d55',
+        cursor: '#0f6e7d',
+        hover: '#0e24380a',
+        active: '#0e243814'
       },
       status: {
-        error: '#b7493f',
-        warning: '#886914',
-        success: '#517734',
+        error: '#c23e44',
+        warning: '#9e6714',
+        success: '#1f7a55',
         successForeground: '#ffffff',
-        info: '#2c6ebd'
+        info: '#1d6fa5'
       },
       syntax: {
         base: {
-          background: '#faf9f7',
-          comment: '#6c826c',
-          keyword: '#15764e',
-          string: '#c25f4b',
-          number: '#177b8f',
-          function: '#4e8b18',
-          variable: '#bb782a',
-          type: '#0e8294',
-          operator: '#b94d50'
+          background: '#f3f7f9',
+          comment: '#6d8190',
+          keyword: '#0f6e7d',
+          string: '#217a56',
+          number: '#9c5f18',
+          function: '#215ca0',
+          variable: '#2d4a63',
+          type: '#0e7880',
+          operator: '#b5454b'
         },
         highlights: {
-          diffAdded: '#1f8a36',
-          diffAddedBackground: '#1f8a3625',
-          diffRemoved: '#c4413b',
-          diffRemovedBackground: '#c4413b25',
-          diffModified: '#2d7d8c',
-          diffModifiedBackground: '#2d7d8c20',
-          lineNumber: '#696960'
+          diffAdded: '#1f7a55',
+          diffAddedBackground: '#1f7a5522',
+          diffRemoved: '#c23e44',
+          diffRemovedBackground: '#c23e4422',
+          diffModified: '#1d6fa5',
+          diffModifiedBackground: '#1d6fa520',
+          lineNumber: '#6c7f8e'
         }
       },
       chat: {
-        userMessageBackground: '#f3e9e3',
-        divider: '#d8d5d0',
-        background: '#fdfcfa'
+        userMessageBackground: '#e5f1f4',
+        divider: '#d3dfe7',
+        background: '#f8fafb'
       },
       markdown: {
-        link: '#2d7d8c',
-        linkHover: '#296aa3',
-        inlineCode: '#32613c',
-        inlineCodeBackground: '#ecebe7',
-        blockquote: '#6b6b63',
-        blockquoteBorder: '#d8d5d0',
-        listMarker: '#1e754f99',
-        italic: '#262521'
+        link: '#0f6e7d',
+        linkHover: '#0b5360',
+        inlineCode: '#0d5c69',
+        inlineCodeBackground: '#e8f0f4',
+        blockquote: '#4d6070',
+        blockquoteBorder: '#b8ccd8',
+        listMarker: '#0f6e7d99',
+        italic: '#172430'
       },
       tools: {
-        border: '#d8d5d073',
-        icon: '#696960',
-        title: '#262521',
-        description: '#696960',
+        border: '#cbd8e280',
+        icon: '#546575',
+        title: '#172430',
+        description: '#546575',
         edit: {
-          addedBackground: '#1f8a3625',
-          removedBackground: '#c4413b25',
-          modifiedBackground: '#2d7d8c20',
-          lineNumber: '#696960'
+          addedBackground: '#1f7a5522',
+          removedBackground: '#c23e4422',
+          modifiedBackground: '#1d6fa520',
+          lineNumber: '#6c7f8e'
         }
       }
     }
   },
-  'openchamber-dark': {
+  'farhaven-dark': {
     metadata: {
-      id: 'openchamber-dark',
-      family: 'openchamber',
-      name: 'OpenChamber',
+      id: 'farhaven-dark',
+      family: 'farhaven',
+      name: 'FarHaven（远栖）',
       variant: 'dark',
-      description: 'Vitesse syntax over deep warm neutrals with Flexoki accents'
+      description: '深海夜航与海玻璃青 · 深色工作台'
     },
     colors: {
       primary: {
-        base: '#da7c47',
-        foreground: '#120f0e',
-        hover: '#eb8c57',
-        active: '#fd9b66',
-        muted: '#da7c4780'
+        base: '#39b5c7',
+        foreground: '#07161a',
+        hover: '#52c5d6',
+        active: '#2b9eb0',
+        muted: '#39b5c780'
       },
       surface: {
-        background: '#151311',
-        foreground: '#ebe7dc',
-        muted: '#0e0c0b',
-        mutedForeground: '#9a978d',
-        elevated: '#1b1918',
-        subtle: '#171616'
+        background: '#0f171f',
+        foreground: '#e6eef5',
+        muted: '#0a1016',
+        mutedForeground: '#8fa3b5',
+        elevated: '#16222d',
+        subtle: '#131d27',
+        overlay: '#04080d80'
       },
       interactive: {
-        border: '#242323bf',
-        selection: '#c8c6c52b',
-        borderHover: '#504e4c',
-        focusRing: '#da7c4755',
-        hover: '#ffffff0f',
-        active: '#ffffff1a'
+        border: '#233342cc',
+        selection: '#39b5c730',
+        borderHover: '#385066',
+        focusRing: '#39b5c755',
+        cursor: '#39b5c7',
+        hover: '#ffffff0d',
+        active: '#ffffff18'
       },
       status: {
-        error: '#da5b4a',
-        warning: '#c67f13',
-        success: '#76ad4f',
-        info: '#479fe6'
+        error: '#e56b6f',
+        warning: '#df9f3d',
+        success: '#4db888',
+        successForeground: '#071912',
+        info: '#57a6e0'
       },
       syntax: {
         base: {
-          background: '#100e0d',
-          comment: '#7d917d',
-          keyword: '#34983a',
-          string: '#d58373',
-          number: '#279e93',
-          function: '#78a952',
-          variable: '#c69457',
-          type: '#479cb1',
-          operator: '#da6b6d'
+          background: '#0c131a',
+          comment: '#6b8296',
+          keyword: '#4ec5d6',
+          string: '#69c99e',
+          number: '#e6ae5c',
+          function: '#6cb2eb',
+          variable: '#c6d9e8',
+          type: '#5cd1c5',
+          operator: '#ea7b80'
         },
         highlights: {
-          diffAdded: '#4d934e',
-          diffAddedBackground: '#4d934e25',
-          diffRemoved: '#e0605c',
-          diffRemovedBackground: '#e0605c25',
-          diffModified: '#5d99a9',
-          diffModifiedBackground: '#5d99a920',
-          lineNumber: '#949187'
+          diffAdded: '#4db888',
+          diffAddedBackground: '#4db88824',
+          diffRemoved: '#e56b6f',
+          diffRemovedBackground: '#e56b6f24',
+          diffModified: '#57a6e0',
+          diffModifiedBackground: '#57a6e022',
+          lineNumber: '#6f8496'
         }
       },
       chat: {
-        userMessageBackground: '#2d1c12',
-        divider: '#302e2b',
-        background: '#151311'
+        userMessageBackground: '#152a38',
+        divider: '#223240',
+        background: '#0f171f'
       },
       markdown: {
-        link: '#5d99a9',
-        linkHover: '#6ba7b8',
-        inlineCode: '#99b985',
-        inlineCodeBackground: '#171616',
-        blockquote: '#949187',
-        blockquoteBorder: '#302e2b',
-        listMarker: '#4d934e99',
-        italic: '#ebe7dc'
+        link: '#56c4d4',
+        linkHover: '#7ad4e2',
+        inlineCode: '#7ed6c2',
+        inlineCodeBackground: '#14222e',
+        blockquote: '#93a8ba',
+        blockquoteBorder: '#2c4254',
+        listMarker: '#39b5c799',
+        italic: '#e6eef5'
       },
       tools: {
-        border: '#302e2b73',
-        icon: '#949187',
-        title: '#ebe7dc',
-        description: '#949187',
+        border: '#26384780',
+        icon: '#8fa3b5',
+        title: '#e6eef5',
+        description: '#8fa3b5',
         edit: {
-          addedBackground: '#4d934e25',
-          removedBackground: '#e0605c25',
-          modifiedBackground: '#5d99a920',
-          lineNumber: '#949187'
+          addedBackground: '#4db88824',
+          removedBackground: '#e56b6f24',
+          modifiedBackground: '#57a6e022',
+          lineNumber: '#6f8496'
         }
       }
     }
@@ -793,13 +796,13 @@ export const THEME_PRESETS: Record<ThemeVariantId, OpenChamberTheme> = {
 
 export const THEME_FAMILIES: readonly ThemeFamilyMeta[] = [
   {
-    id: 'openchamber',
-    name: 'OpenChamber',
-    description: '暖纸与墨色 · Flexoki 橙',
-    lightId: 'openchamber-light',
-    darkId: 'openchamber-dark',
-    swatchLight: '#b35017',
-    swatchDark: '#da7c47'
+    id: 'farhaven',
+    name: 'FarHaven（远栖）',
+    description: '晨雾沧海与深海夜航 · 港湾青',
+    lightId: 'farhaven-light',
+    darkId: 'farhaven-dark',
+    swatchLight: '#0f6e7d',
+    swatchDark: '#39b5c7'
   },
   {
     id: 'vitesse',
@@ -830,7 +833,7 @@ export const THEME_FAMILIES: readonly ThemeFamilyMeta[] = [
   }
 ]
 
-export function resolveTheme(family: ThemeFamilyId, mode: ThemeMode): OpenChamberTheme {
+export function resolveTheme(family: ThemeFamilyId, mode: ThemeMode): FarHavenTheme {
   const meta = THEME_FAMILIES.find((item) => item.id === family) ?? THEME_FAMILIES[0]
   const id = mode === 'dark' ? meta.darkId : meta.lightId
   return THEME_PRESETS[id]

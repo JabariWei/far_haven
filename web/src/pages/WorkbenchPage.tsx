@@ -518,7 +518,7 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
     >
       {isDesktop ? (
         <>
-          {/* Full-Height Left Sidebar (OpenChamber 1:1) */}
+          {/* Full-Height Left Sidebar */}
           {sidebarOpen && (
             <>
               <div

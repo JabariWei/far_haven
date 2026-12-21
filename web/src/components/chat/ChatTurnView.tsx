@@ -144,7 +144,7 @@ export const ChatTurnView: React.FC<ChatTurnViewProps> = React.memo(function Cha
       data-turn-id={turn.id}
       className="group mx-auto flex w-full max-w-[768px] flex-col gap-3"
     >
-      {/* OpenChamber warm-beige borderless user bubble with collapsible long text */}
+      {/* Soft-tinted borderless user bubble with collapsible long text */}
       {turn.userText && (
         <div className="flex flex-col items-end gap-1 pt-1">
           <div
@@ -273,7 +273,7 @@ export const ChatTurnView: React.FC<ChatTurnViewProps> = React.memo(function Cha
             </div>
           )}
 
-          {/* OpenChamber signature quiet metadata footer */}
+          {/* Quiet metadata footer */}
           {(fullAssistantText || durationText) && !turn.live && (
             <div className="flex flex-wrap items-center gap-2 pt-1 text-[11.5px] text-[var(--surface-muted-foreground)]">
               <span className="inline-flex items-center gap-1.5 tabular-nums">

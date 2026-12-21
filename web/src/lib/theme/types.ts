@@ -1,8 +1,8 @@
-export type ThemeFamilyId = 'openchamber' | 'vitesse' | 'tokyonight' | 'linear'
+export type ThemeFamilyId = 'farhaven' | 'vitesse' | 'tokyonight' | 'linear'
 export type ThemeMode = 'light' | 'dark'
 export type ThemeVariantId =
-  | 'openchamber-light'
-  | 'openchamber-dark'
+  | 'farhaven-light'
+  | 'farhaven-dark'
   | 'vitesse-light-light'
   | 'vitesse-dark-dark'
   | 'tokyonight-light'
@@ -10,7 +10,7 @@ export type ThemeVariantId =
   | 'linear-light'
   | 'linear-dark'
 
-export interface OpenChamberThemeColors {
+export interface FarHavenThemeColors {
   primary: {
     base: string
     foreground?: string
@@ -112,7 +112,7 @@ export interface OpenChamberThemeColors {
   }
 }
 
-export interface OpenChamberTheme {
+export interface FarHavenTheme {
   metadata: {
     id: ThemeVariantId
     family: ThemeFamilyId
@@ -120,7 +120,7 @@ export interface OpenChamberTheme {
     variant: ThemeMode
     description: string
   }
-  colors: OpenChamberThemeColors
+  colors: FarHavenThemeColors
   config?: {
     fonts?: {
       sans?: string

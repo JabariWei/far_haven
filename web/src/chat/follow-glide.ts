@@ -1,7 +1,6 @@
 /**
- * Critically damped spring scroll follower ported from OpenChamber's
- * followGlide.ts. Preserves velocity across rapid streaming block landings
- * and yields immediately when the user scrolls away.
+ * Critically damped spring scroll follower. Preserves velocity across rapid
+ * streaming block landings and yields immediately when the user scrolls away.
  */
 
 const STIFFNESS = 250

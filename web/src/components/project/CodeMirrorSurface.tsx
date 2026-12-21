@@ -36,7 +36,7 @@ interface CodeMirrorSurfaceProps {
   onSave?: () => void
 }
 
-function createOpenChamberSyntaxTheme() {
+function createFarHavenSyntaxTheme() {
   const layoutTheme = EditorView.theme({
     '&': {
       height: '100%',
@@ -134,7 +134,7 @@ export const CodeMirrorSurface = forwardRef<CodeMirrorSurfaceHandle, CodeMirrorS
           bracketMatching(),
           highlightSelectionMatches(),
           createFarHavenEditorTheme(),
-          createOpenChamberSyntaxTheme(),
+          createFarHavenSyntaxTheme(),
           langCompartmentRef.current.of(langInfo.extension ?? []),
           wrapCompartmentRef.current.of(wordWrap ? EditorView.lineWrapping : []),
           keymap.of([

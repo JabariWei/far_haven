@@ -1,7 +1,6 @@
 /**
- * Critically damped height transition controller ported from OpenChamber's
- * heightMotion.ts with an inline frameLoop/spring solver so it has zero
- * external runtime dependencies.
+ * Critically damped height transition controller with an inline
+ * frameLoop/spring solver so it has zero external runtime dependencies.
  */
 
 export type SpringState = { readonly value: number; readonly velocity: number }

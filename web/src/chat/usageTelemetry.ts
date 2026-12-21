@@ -1,6 +1,6 @@
 /**
- * Pure telemetry helpers derived from chat turns, matching OpenChamber's
- * ContextUsageDisplay and WorkStatusPanel metrics.
+ * Pure telemetry helpers derived from chat turns for context usage and
+ * work status metrics.
  */
 import type { ProviderId, UsageStats } from '../chat-protocol.ts'
 import { extractToolFilePath, classifyToolPhase, type ChatTurn } from './activity-groups.ts'

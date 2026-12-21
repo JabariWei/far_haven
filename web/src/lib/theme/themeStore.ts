@@ -1,24 +1,40 @@
 import { create } from 'zustand'
 import { resolveTheme, THEME_FAMILIES } from './presets'
-import type { OpenChamberTheme, ThemeFamilyId, ThemeMode } from './types'
+import type { FarHavenTheme, ThemeFamilyId, ThemeMode } from './types'
 
-const STORAGE_FAMILY_KEY = 'farhaven-oc-theme-family'
-const STORAGE_MODE_KEY = 'theme'
+const STORAGE_FAMILY_KEY = 'farhaven-theme-family'
+const LEGACY_FAMILY_KEY = 'farhaven-oc-theme-family'
+const STORAGE_MODE_KEY = 'farhaven-theme-mode'
+const LEGACY_MODE_KEY = 'theme'
 
 function readStoredFamily(): ThemeFamilyId {
   try {
     const raw = localStorage.getItem(STORAGE_FAMILY_KEY)
     if (THEME_FAMILIES.some((f) => f.id === raw)) return raw as ThemeFamilyId
+    const legacy = localStorage.getItem(LEGACY_FAMILY_KEY)
+    if (legacy !== null) {
+      const migrated: ThemeFamilyId = THEME_FAMILIES.some((f) => f.id === legacy)
+        ? (legacy as ThemeFamilyId)
+        : 'farhaven'
+      localStorage.setItem(STORAGE_FAMILY_KEY, migrated)
+      localStorage.removeItem(LEGACY_FAMILY_KEY)
+      return migrated
+    }
   } catch {
     // ignore storage errors
   }
-  return 'openchamber'
+  return 'farhaven'
 }
 
 function readStoredMode(): ThemeMode {
   try {
     const raw = localStorage.getItem(STORAGE_MODE_KEY)
     if (raw === 'dark' || raw === 'light') return raw
+    const legacy = localStorage.getItem(LEGACY_MODE_KEY)
+    if (legacy === 'dark' || legacy === 'light') {
+      localStorage.setItem(STORAGE_MODE_KEY, legacy)
+      return legacy
+    }
   } catch {
     // ignore storage errors
   }
@@ -28,7 +44,7 @@ function readStoredMode(): ThemeMode {
   return 'light'
 }
 
-export function applyThemeToDocument(theme: OpenChamberTheme): void {
+export function applyThemeToDocument(theme: FarHavenTheme): void {
   if (typeof document === 'undefined') return
   const root = document.documentElement
   const isDark = theme.metadata.variant === 'dark'
@@ -41,7 +57,7 @@ export function applyThemeToDocument(theme: OpenChamberTheme): void {
 
   const vars: Record<string, string> = {
     '--primary-base': c.primary.base,
-    '--primary-foreground': c.primary.foreground ?? (isDark ? '#120f0e' : '#ffffff'),
+    '--primary-foreground': c.primary.foreground ?? (isDark ? '#07161a' : '#ffffff'),
     '--primary-hover': c.primary.hover,
     '--primary-active': c.primary.active,
     '--primary-muted': c.primary.muted,
@@ -130,7 +146,7 @@ export function applyThemeToDocument(theme: OpenChamberTheme): void {
     '--main-color': c.primary.base,
     '--default-bg-color': c.surface.muted,
     '--default-box-color': c.surface.background,
-    '--art-color': c.primary.foreground ?? (isDark ? '#120f0e' : '#ffffff'),
+    '--art-color': c.primary.foreground ?? (isDark ? '#07161a' : '#ffffff'),
     '--art-card-border': c.interactive.border,
     '--default-border': c.interactive.borderHover,
     '--art-hover-color': c.interactive.hover,
@@ -160,7 +176,7 @@ export function applyThemeToDocument(theme: OpenChamberTheme): void {
 interface ThemeStoreState {
   family: ThemeFamilyId
   mode: ThemeMode
-  theme: OpenChamberTheme
+  theme: FarHavenTheme
   setFamily: (family: ThemeFamilyId) => void
   setMode: (mode: ThemeMode) => void
   toggleMode: () => void

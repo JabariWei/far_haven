@@ -413,7 +413,7 @@ export const ChatPane = forwardRef<ChatPaneHandle, ChatPaneProps>(function ChatP
     </div>
   )
 
-  /* OpenChamber 1:1 Centered Hero Empty State */
+  /* Centered Hero Empty State */
   if (isHeroEmpty) {
     return (
       <section
@@ -428,7 +428,7 @@ export const ChatPane = forwardRef<ChatPaneHandle, ChatPaneProps>(function ChatP
           </h1>
 
           <div className="w-full">
-            {/* Subtle bar directly above composer matching OpenChamber empty state */}
+            {/* Subtle bar directly above composer in empty state */}
             <div className="flex items-center justify-between gap-2 px-1 pb-2 text-[12px] text-[var(--surface-muted-foreground)]">
               <div className="flex min-w-0 items-center gap-2">
                 <RiTerminalLine className="h-3.5 w-3.5 shrink-0 text-[var(--surface-muted-foreground)]" />
@@ -464,7 +464,7 @@ export const ChatPane = forwardRef<ChatPaneHandle, ChatPaneProps>(function ChatP
     >
       {floatingAlerts}
 
-      {/* OpenChamber subtle inner strip: left "打开概览", right prompt nav */}
+      {/* Subtle inner strip: left "打开概览", right prompt nav */}
       {!showExample && chat.turns.length > 0 && (
         <div className="flex h-8 shrink-0 items-center justify-between px-4 text-[12px] text-[var(--surface-muted-foreground)]">
           <button

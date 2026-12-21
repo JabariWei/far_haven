@@ -93,7 +93,7 @@ function readThemePalette() {
     getVar('--interactive-border-hover', getVar('--chat-divider', '')),
     parseColor(mixRgb(fgRgb, bgRgb, 0.35), defaultFg)
   )
-  const accentRgb = parseColor(getVar('--primary-base', ''), parseColor('#b35017', defaultFg))
+  const accentRgb = parseColor(getVar('--primary-base', ''), parseColor('#0f6e7d', defaultFg))
   const mutedRgb = parseColor(
     getVar('--surface-muted-foreground', ''),
     parseColor(mixRgb(fgRgb, bgRgb, 0.6), defaultFg)

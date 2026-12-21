@@ -1130,7 +1130,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
           </div>
         )}
 
-        {/* OpenChamber pure warm-white raised composer card */}
+        {/* FarHaven raised composer card */}
         <div className="oc-composer-card group/composer relative flex flex-col gap-2 rounded-2xl px-3.5 pb-2.5 pt-3">
           <button
             type="button"
@@ -1214,7 +1214,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
             }}
           />
 
-          {/* Bottom Toolbar — OpenChamber single-row left icons / right borderless inline controls */}
+          {/* Bottom Toolbar — single-row left icons / right borderless inline controls */}
           <div className="flex items-center justify-between gap-2">
             {/* Left quiet icon buttons */}
             <div className="flex items-center gap-0.5">
