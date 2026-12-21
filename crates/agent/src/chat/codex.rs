@@ -1,7 +1,8 @@
 //! Codex CLI (`codex exec --json`) provider helpers and NDJSON parser.
 
 use goldcage_protocol::{
-    MAX_TOOL_INPUT_BYTES, MAX_TOOL_NAME_LEN, MAX_TOOL_OUTPUT_BYTES, valid_model_id, valid_tool_name,
+    MAX_TOOL_INPUT_BYTES, MAX_TOOL_NAME_LEN, MAX_TOOL_OUTPUT_BYTES, valid_effort, valid_model_id,
+    valid_tool_name,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -156,6 +157,38 @@ pub(crate) fn apply_common_env(cmd: &mut Command, workdir: &Path, home: &Path) {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CodexRunOptions<'a> {
+    pub cli_session_id: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub mode: Option<&'a str>,
+    pub agent: Option<&'a str>,
+    pub with_tools: bool,
+    pub prompt_hint: Option<&'a str>,
+}
+
+pub(crate) fn sandbox_for_mode(mode: Option<&str>, with_tools: bool) -> &'static str {
+    if !with_tools || matches!(mode, Some("read-only") | Some("plan")) {
+        "read-only"
+    } else if matches!(mode, Some("full-access") | Some("auto")) {
+        "danger-full-access"
+    } else {
+        "workspace-write"
+    }
+}
+
+pub(crate) fn parse_review_hint(prompt_hint: Option<&str>) -> Option<&str> {
+    let trimmed = prompt_hint?.trim();
+    if trimmed == "/review" {
+        Some("")
+    } else if let Some(rest) = trimmed.strip_prefix("/review ") {
+        Some(rest.trim())
+    } else {
+        None
+    }
+}
+
 pub fn build_command(
     cli_path: &Path,
     workdir: &Path,
@@ -164,20 +197,42 @@ pub fn build_command(
     model: Option<&str>,
     with_tools: bool,
 ) -> Command {
+    build_command_with_options(
+        cli_path,
+        workdir,
+        home,
+        CodexRunOptions {
+            cli_session_id,
+            model,
+            with_tools,
+            ..Default::default()
+        },
+    )
+}
+
+pub fn build_command_with_options(
+    cli_path: &Path,
+    workdir: &Path,
+    home: &Path,
+    opts: CodexRunOptions<'_>,
+) -> Command {
     let mut cmd = Command::new(cli_path);
     apply_common_env(&mut cmd, workdir, home);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    if let Some(sid) = cli_session_id.filter(|s| valid_cli_sid(s)) {
+    let mut read_prompt_from_stdin = true;
+    if let Some(sid) = opts.cli_session_id.filter(|s| valid_cli_sid(s)) {
         cmd.args(["exec", "resume", sid, "--json", "--skip-git-repo-check"]);
+    } else if let Some(extra) = parse_review_hint(opts.prompt_hint) {
+        cmd.args(["exec", "review", "--json", "--skip-git-repo-check"]);
+        if extra.is_empty() {
+            cmd.arg("--uncommitted");
+            read_prompt_from_stdin = false;
+        }
     } else {
-        let sandbox = if with_tools {
-            "workspace-write"
-        } else {
-            "read-only"
-        };
+        let sandbox = sandbox_for_mode(opts.mode, opts.with_tools);
         cmd.args([
             "exec",
             "--json",
@@ -186,10 +241,15 @@ pub fn build_command(
             sandbox,
         ]);
     }
-    if let Some(m) = model.filter(|m| valid_model_id(m)) {
+    if let Some(e) = opts.effort.filter(|e| valid_effort(e)) {
+        cmd.args(["-c", &format!("model_reasoning_effort=\"{e}\"")]);
+    }
+    if let Some(m) = opts.model.filter(|m| valid_model_id(m)) {
         cmd.args(["--model", m]);
     }
-    cmd.arg("-");
+    if read_prompt_from_stdin {
+        cmd.arg("-");
+    }
     cmd
 }
 
@@ -905,6 +965,153 @@ mod tests {
                 final_text: Some("partial".to_string()),
                 usage: None,
             }]
+        );
+    }
+
+    #[test]
+    fn builds_command_with_effort_sandbox_modes_and_review() {
+        let full = build_command_with_options(
+            Path::new("/usr/local/bin/codex"),
+            Path::new("/workspace/code"),
+            Path::new("/config"),
+            CodexRunOptions {
+                model: Some("gpt-5-codex"),
+                effort: Some("xhigh"),
+                mode: Some("full-access"),
+                with_tools: true,
+                ..Default::default()
+            },
+        );
+        let full_args: Vec<String> = full
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            full_args,
+            vec![
+                "exec",
+                "--json",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "danger-full-access",
+                "-c",
+                "model_reasoning_effort=\"xhigh\"",
+                "--model",
+                "gpt-5-codex",
+                "-",
+            ]
+        );
+
+        let plan = build_command_with_options(
+            Path::new("/usr/local/bin/codex"),
+            Path::new("/workspace/code"),
+            Path::new("/config"),
+            CodexRunOptions {
+                mode: Some("plan"),
+                with_tools: true,
+                effort: Some("bad effort!"),
+                ..Default::default()
+            },
+        );
+        let plan_args: Vec<String> = plan
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            plan_args,
+            vec![
+                "exec",
+                "--json",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "-",
+            ]
+        );
+
+        let review_uncommitted = build_command_with_options(
+            Path::new("/usr/local/bin/codex"),
+            Path::new("/workspace/code"),
+            Path::new("/config"),
+            CodexRunOptions {
+                prompt_hint: Some("/review"),
+                with_tools: true,
+                ..Default::default()
+            },
+        );
+        let rev_args: Vec<String> = review_uncommitted
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            rev_args,
+            vec![
+                "exec",
+                "review",
+                "--json",
+                "--skip-git-repo-check",
+                "--uncommitted",
+            ]
+        );
+
+        let review_custom = build_command_with_options(
+            Path::new("/usr/local/bin/codex"),
+            Path::new("/workspace/code"),
+            Path::new("/config"),
+            CodexRunOptions {
+                prompt_hint: Some("/review check security issues"),
+                effort: Some("medium"),
+                with_tools: true,
+                ..Default::default()
+            },
+        );
+        let rev_custom_args: Vec<String> = review_custom
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            rev_custom_args,
+            vec![
+                "exec",
+                "review",
+                "--json",
+                "--skip-git-repo-check",
+                "-c",
+                "model_reasoning_effort=\"medium\"",
+                "-",
+            ]
+        );
+
+        // Resume ignores /review routing and omits --sandbox.
+        let resume = build_command_with_options(
+            Path::new("/usr/local/bin/codex"),
+            Path::new("/workspace/code"),
+            Path::new("/config"),
+            CodexRunOptions {
+                cli_session_id: Some("thr_res1"),
+                effort: Some("low"),
+                mode: Some("auto"),
+                with_tools: true,
+                prompt_hint: Some("/review"),
+                ..Default::default()
+            },
+        );
+        let res_args: Vec<String> = resume
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            res_args,
+            vec![
+                "exec",
+                "resume",
+                "thr_res1",
+                "--json",
+                "--skip-git-repo-check",
+                "-c",
+                "model_reasoning_effort=\"low\"",
+                "-",
+            ]
         );
     }
 }

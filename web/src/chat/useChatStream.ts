@@ -2,13 +2,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useServerStore } from '@/store/serverStore'
 import {
   PROVIDER_LABELS,
+  catalogPayload,
   decisionPayload,
+  extensionActionPayload,
+  isAgentId,
+  isEffort,
+  isExecMode,
+  isExtensionTarget,
   isModelId,
   isProviderId,
   parseServerEvent,
   parseToolDecision,
   sendPayload,
+  type ExecMode,
+  type ExtensionActionName,
+  type ExtensionKind,
   type HistoryTool,
+  type ProviderCatalog,
   type ProviderId,
   type ProviderInfo,
   type Role,
@@ -22,12 +32,23 @@ import type { ChatTurn, TurnPart, TurnReasoningPart, TurnTextPart, TurnToolPart 
 export type ConnState = 'connecting' | 'ready' | 'offline' | 'error' | 'unauthorized'
 export type ChatMode = 'chat' | 'tool'
 
+export interface ExtensionNotice {
+  ok: boolean
+  message: string
+  target: string
+  ts: number
+}
+
 export interface QueuedPrompt {
   id: string
   text: string
   mode: ChatMode
   provider: ProviderId
   model?: string
+  effort?: string
+  execMode?: ExecMode
+  agent?: string
+  nativeExtensions?: boolean
   createdAt: number
 }
 
@@ -100,10 +121,66 @@ function readSavedProvider(instance: string): ProviderId {
   return isProviderId(raw) ? raw : DEFAULT_PROVIDER
 }
 
-function readSavedModel(instance: string): string {
+function readLocalStorage(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writeLocalStorage(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // ignore quota/sandbox errors
+  }
+}
+
+function readNativeExtensions(instance: string): boolean {
+  if (!instance) return true
+  const raw = readLocalStorage(`chat-native-ext:${instance}`)
+  if (raw === null) return true
+  return raw !== '0'
+}
+
+function readSavedModel(instance: string, provider?: ProviderId): string {
   if (!instance) return ''
-  const raw = readStorage(`chat-model:${instance}`)
+  const target = provider ?? readSavedProvider(instance)
+  const raw = readStorage(`chat-model:${instance}:${target}`)
   return isModelId(raw) ? raw : ''
+}
+
+function readSavedEffort(instance: string, provider: ProviderId): string {
+  if (!instance) return ''
+  const raw = readStorage(`chat-effort:${instance}:${provider}`)
+  return isEffort(raw) ? raw : ''
+}
+
+function readSavedExecMode(instance: string, provider: ProviderId): ExecMode | '' {
+  if (!instance) return ''
+  const raw = readStorage(`chat-exec-mode:${instance}:${provider}`)
+  return isExecMode(raw) ? raw : ''
+}
+
+function readSavedAgent(instance: string, provider: ProviderId): string {
+  if (!instance) return ''
+  const raw = readStorage(`chat-agent:${instance}:${provider}`)
+  return isAgentId(raw) ? raw : ''
+}
+
+function readProviderPrefs(instance: string, provider: ProviderId): {
+  model: string
+  effort: string
+  mode: ExecMode | ''
+  agent: string
+} {
+  return {
+    model: readSavedModel(instance, provider),
+    effort: readSavedEffort(instance, provider),
+    mode: readSavedExecMode(instance, provider),
+    agent: readSavedAgent(instance, provider)
+  }
 }
 
 function readPromptHistory(instance: string): string[] {
@@ -184,8 +261,24 @@ export function useChatStream(instanceName: string) {
   const [toolTurn, setToolTurn] = useState(false)
 
   const [providers, setProviders] = useState<ProviderInfo[]>([])
+  const [catalogs, setCatalogs] = useState<Partial<Record<ProviderId, ProviderCatalog>>>({})
+  const [catalogLoading, setCatalogLoading] = useState(false)
   const [activeProvider, setActiveProvider] = useState<ProviderId>(() => readSavedProvider(instanceName))
   const [activeModel, setActiveModel] = useState<string>(() => readSavedModel(instanceName))
+  const [activeEffort, setActiveEffort] = useState<string>(() =>
+    readSavedEffort(instanceName, readSavedProvider(instanceName))
+  )
+  const [activeMode, setActiveMode] = useState<ExecMode | ''>(() =>
+    readSavedExecMode(instanceName, readSavedProvider(instanceName))
+  )
+  const [activeAgent, setActiveAgent] = useState<string>(() =>
+    readSavedAgent(instanceName, readSavedProvider(instanceName))
+  )
+  const [nativeExtensions, setNativeExtensionsState] = useState<boolean>(() =>
+    readNativeExtensions(instanceName)
+  )
+  const [extensionPendingKey, setExtensionPendingKey] = useState<string | null>(null)
+  const [extensionNotice, setExtensionNotice] = useState<ExtensionNotice | null>(null)
 
   const [toolsEnabled, setToolsEnabledState] = useState<boolean>(() => readToolsEnabled(instanceName))
   const [autoReadEnabled, setAutoReadEnabledState] = useState<boolean>(() => readAutoRead(instanceName))
@@ -220,6 +313,12 @@ export function useChatStream(instanceName: string) {
   const activeSessionRef = useRef(activeSessionId)
   const activeProviderRef = useRef(activeProvider)
   const activeModelRef = useRef(activeModel)
+  const activeEffortRef = useRef(activeEffort)
+  const activeModeRef = useRef(activeMode)
+  const activeAgentRef = useRef(activeAgent)
+  const nativeExtensionsRef = useRef(nativeExtensions)
+  const catalogsRef = useRef(catalogs)
+  const extensionPendingKeyRef = useRef(extensionPendingKey)
   const providersRef = useRef(providers)
   const toolsEnabledRef = useRef(toolsEnabled)
   const autoReadRef = useRef(autoReadEnabled)
@@ -243,6 +342,12 @@ export function useChatStream(instanceName: string) {
   activeSessionRef.current = activeSessionId
   activeProviderRef.current = activeProvider
   activeModelRef.current = activeModel
+  activeEffortRef.current = activeEffort
+  activeModeRef.current = activeMode
+  activeAgentRef.current = activeAgent
+  nativeExtensionsRef.current = nativeExtensions
+  catalogsRef.current = catalogs
+  extensionPendingKeyRef.current = extensionPendingKey
   providersRef.current = providers
   toolsEnabledRef.current = toolsEnabled
   autoReadRef.current = autoReadEnabled
@@ -712,6 +817,9 @@ export function useChatStream(instanceName: string) {
       }
       sessionLoadingRef.current = false
       setSessionLoading(false)
+      setCatalogLoading(false)
+      extensionPendingKeyRef.current = null
+      setExtensionPendingKey(null)
       if (connStateRef.current === 'unauthorized') return
       connStateRef.current = next
       setConnState(next)
@@ -747,6 +855,12 @@ export function useChatStream(instanceName: string) {
     draftsMapRef.current.clear()
     queueRef.current = []
     setQueuedMessages([])
+    catalogsRef.current = {}
+    setCatalogs({})
+    setCatalogLoading(false)
+    extensionPendingKeyRef.current = null
+    setExtensionPendingKey(null)
+    setExtensionNotice(null)
     connStateRef.current = 'unauthorized'
     setConnState('unauthorized')
     setNote('登录已过期，请重新登录。')
@@ -763,9 +877,18 @@ export function useChatStream(instanceName: string) {
     setActiveSessionId(id)
     setDraft(draftsMapRef.current.get(id) ?? '')
     const match = sessionsRef.current.find((s) => s.id === id)
-    if (match?.provider) {
+    if (match?.provider && match.provider !== activeProviderRef.current) {
+      const prefs = readProviderPrefs(instanceRef.current, match.provider)
       activeProviderRef.current = match.provider
       setActiveProvider(match.provider)
+      activeModelRef.current = prefs.model
+      setActiveModel(prefs.model)
+      activeEffortRef.current = prefs.effort
+      setActiveEffort(prefs.effort)
+      activeModeRef.current = prefs.mode
+      setActiveMode(prefs.mode)
+      activeAgentRef.current = prefs.agent
+      setActiveAgent(prefs.agent)
     }
     if (match?.model !== undefined) {
       activeModelRef.current = match.model
@@ -998,7 +1121,8 @@ export function useChatStream(instanceName: string) {
       useTools: boolean,
       useAutoRead: boolean,
       provider?: ProviderId,
-      model?: string
+      model?: string,
+      opts?: { effort?: string; mode?: ExecMode; agent?: string; nativeExtensions?: boolean }
     ): boolean => {
       const ws = socketRef.current
       if (!ws || connStateRef.current !== 'ready' || socketNameRef.current !== instanceRef.current) {
@@ -1007,12 +1131,23 @@ export function useChatStream(instanceName: string) {
       const trimmed = text.trim()
       const chosenProvider = provider ?? activeProviderRef.current
       const chosenModel = model !== undefined ? model : activeModelRef.current
+      const chosenEffort = opts?.effort !== undefined ? opts.effort : activeEffortRef.current || undefined
+      const chosenMode = opts?.mode !== undefined ? opts.mode : activeModeRef.current || undefined
+      const chosenAgent = opts?.agent !== undefined ? opts.agent : activeAgentRef.current || undefined
+      const chosenNativeExt =
+        typeof opts?.nativeExtensions === 'boolean' ? opts.nativeExtensions : nativeExtensionsRef.current
       const payloadObj = sendPayload(
         trimmed,
         useTools,
         useTools && useAutoRead,
         chosenProvider,
-        chosenModel || undefined
+        chosenModel || undefined,
+        {
+          ...(chosenEffort ? { effort: chosenEffort } : {}),
+          ...(chosenMode ? { mode: chosenMode } : {}),
+          ...(chosenAgent ? { agent: chosenAgent } : {}),
+          nativeExtensions: chosenNativeExt
+        }
       )
       const byteLen = encoderRef.current!.encode(trimmed).byteLength
       const payload = JSON.stringify(payloadObj)
@@ -1067,7 +1202,13 @@ export function useChatStream(instanceName: string) {
       next.mode === 'tool',
       autoReadRef.current,
       next.provider,
-      next.model
+      next.model,
+      {
+        ...(next.effort ? { effort: next.effort } : {}),
+        ...(next.execMode ? { mode: next.execMode } : {}),
+        ...(next.agent ? { agent: next.agent } : {}),
+        nativeExtensions: next.nativeExtensions ?? nativeExtensionsRef.current
+      }
     )
   }, [sendRawPrompt])
 
@@ -1108,15 +1249,43 @@ export function useChatStream(instanceName: string) {
           remoteBusyRef.current = event.busy
           setRemoteBusy(event.busy)
           if (event.provider) {
+            const changed = event.provider !== activeProviderRef.current
             activeProviderRef.current = event.provider
             setActiveProvider(event.provider)
             if (instanceRef.current) {
               writeStorage(`chat-provider:${instanceRef.current}`, event.provider)
             }
+            if (changed) {
+              const prefs = readProviderPrefs(instanceRef.current, event.provider)
+              activeModelRef.current = prefs.model
+              setActiveModel(prefs.model)
+              activeEffortRef.current = prefs.effort
+              setActiveEffort(prefs.effort)
+              activeModeRef.current = prefs.mode
+              setActiveMode(prefs.mode)
+              activeAgentRef.current = prefs.agent
+              setActiveAgent(prefs.agent)
+            }
           }
-          if (event.model !== undefined) {
+          if (event.model !== undefined && isModelId(event.model)) {
             activeModelRef.current = event.model
             setActiveModel(event.model)
+          }
+          if (event.effort !== undefined && isEffort(event.effort)) {
+            activeEffortRef.current = event.effort
+            setActiveEffort(event.effort)
+          }
+          if (event.mode !== undefined && isExecMode(event.mode)) {
+            activeModeRef.current = event.mode
+            setActiveMode(event.mode)
+          }
+          if (event.agent !== undefined && isAgentId(event.agent)) {
+            activeAgentRef.current = event.agent
+            setActiveAgent(event.agent)
+          }
+          if (typeof event.native_extensions === 'boolean') {
+            nativeExtensionsRef.current = event.native_extensions
+            setNativeExtensionsState(event.native_extensions)
           }
           connStateRef.current = 'ready'
           setConnState('ready')
@@ -1124,11 +1293,13 @@ export function useChatStream(instanceName: string) {
           reconnectAttemptRef.current = 0
           clearReconnectTimer()
 
-          // Auto-request available CLI providers right after receiving ready
+          // Auto-request available CLI providers and active provider catalog right after ready
           try {
             socketRef.current?.send(JSON.stringify({ type: 'providers' }))
+            setCatalogLoading(true)
+            socketRef.current?.send(JSON.stringify(catalogPayload(activeProviderRef.current)))
           } catch {
-            // ignore transient send errors
+            setCatalogLoading(false)
           }
 
           if (reloadingSessionRef.current) {
@@ -1146,8 +1317,56 @@ export function useChatStream(instanceName: string) {
           if ((!match || !match.available) && event.items.some((p) => p.available)) {
             const firstAvailable = event.items.find((p) => p.available)
             if (firstAvailable) {
+              const prefs = readProviderPrefs(instanceRef.current, firstAvailable.id)
               activeProviderRef.current = firstAvailable.id
               setActiveProvider(firstAvailable.id)
+              activeModelRef.current = prefs.model
+              setActiveModel(prefs.model)
+              activeEffortRef.current = prefs.effort
+              setActiveEffort(prefs.effort)
+              activeModeRef.current = prefs.mode
+              setActiveMode(prefs.mode)
+              activeAgentRef.current = prefs.agent
+              setActiveAgent(prefs.agent)
+              if (instanceRef.current) {
+                writeStorage(`chat-provider:${instanceRef.current}`, firstAvailable.id)
+              }
+              if (!catalogsRef.current[firstAvailable.id]) {
+                try {
+                  setCatalogLoading(true)
+                  socketRef.current?.send(JSON.stringify(catalogPayload(firstAvailable.id)))
+                } catch {
+                  setCatalogLoading(false)
+                }
+              }
+            }
+          }
+          return
+        }
+        case 'catalog': {
+          const { type: _type, ...catalog } = event
+          void _type
+          const nextCatalogs = { ...catalogsRef.current, [catalog.provider]: catalog }
+          catalogsRef.current = nextCatalogs
+          setCatalogs(nextCatalogs)
+          setCatalogLoading(false)
+          return
+        }
+        case 'extension_result': {
+          extensionPendingKeyRef.current = null
+          setExtensionPendingKey(null)
+          setExtensionNotice({
+            ok: event.ok,
+            message: event.message,
+            target: event.target,
+            ts: Date.now()
+          })
+          if (event.ok) {
+            try {
+              setCatalogLoading(true)
+              socketRef.current?.send(JSON.stringify(catalogPayload(event.provider, true)))
+            } catch {
+              setCatalogLoading(false)
             }
           }
           return
@@ -1429,10 +1648,22 @@ export function useChatStream(instanceName: string) {
     draftsMapRef.current.clear()
     setQueuedMessages([])
     reconnectAttemptRef.current = 0
+    const savedProvider = readSavedProvider(instanceName)
+    const prefs = readProviderPrefs(instanceName, savedProvider)
     setToolsEnabledState(readToolsEnabled(instanceName))
     setAutoReadEnabledState(readAutoRead(instanceName))
-    setActiveProvider(readSavedProvider(instanceName))
-    setActiveModel(readSavedModel(instanceName))
+    setActiveProvider(savedProvider)
+    setActiveModel(prefs.model)
+    setActiveEffort(prefs.effort)
+    setActiveMode(prefs.mode)
+    setActiveAgent(prefs.agent)
+    setNativeExtensionsState(readNativeExtensions(instanceName))
+    catalogsRef.current = {}
+    setCatalogs({})
+    setCatalogLoading(false)
+    extensionPendingKeyRef.current = null
+    setExtensionPendingKey(null)
+    setExtensionNotice(null)
     setPromptHistory(readPromptHistory(instanceName))
 
     if (instanceName && sessionToken) {
@@ -1480,22 +1711,150 @@ export function useChatStream(instanceName: string) {
     }
   }, [])
 
-  const setProvider = useCallback((id: ProviderId) => {
-    if (!isProviderId(id)) return
-    activeProviderRef.current = id
-    setActiveProvider(id)
-    if (instanceRef.current) {
-      writeStorage(`chat-provider:${instanceRef.current}`, id)
+  const refreshCatalog = useCallback((provider?: ProviderId, refresh = false) => {
+    const ws = socketRef.current
+    if (!ws || connStateRef.current !== 'ready') return
+    const target = provider ?? activeProviderRef.current
+    setCatalogLoading(true)
+    try {
+      ws.send(JSON.stringify(catalogPayload(target, refresh)))
+    } catch {
+      setCatalogLoading(false)
     }
   }, [])
 
+  const selectProvider = useCallback(
+    (id: ProviderId) => {
+      if (!isProviderId(id)) return
+      const prefs = readProviderPrefs(instanceRef.current, id)
+      activeProviderRef.current = id
+      setActiveProvider(id)
+      activeModelRef.current = prefs.model
+      setActiveModel(prefs.model)
+      activeEffortRef.current = prefs.effort
+      setActiveEffort(prefs.effort)
+      activeModeRef.current = prefs.mode
+      setActiveMode(prefs.mode)
+      activeAgentRef.current = prefs.agent
+      setActiveAgent(prefs.agent)
+      if (instanceRef.current) {
+        writeStorage(`chat-provider:${instanceRef.current}`, id)
+      }
+      if (!catalogsRef.current[id]) {
+        refreshCatalog(id, false)
+      }
+    },
+    [refreshCatalog]
+  )
+
+  const setProvider = selectProvider
+
   const setModel = useCallback((model: string) => {
     const trimmed = model.trim()
+    if (trimmed && !isModelId(trimmed)) return
     activeModelRef.current = trimmed
     setActiveModel(trimmed)
     if (instanceRef.current) {
-      writeStorage(`chat-model:${instanceRef.current}`, trimmed)
+      writeStorage(`chat-model:${instanceRef.current}:${activeProviderRef.current}`, trimmed)
     }
+  }, [])
+
+  const selectEffort = useCallback((effort: string) => {
+    const trimmed = effort.trim()
+    if (trimmed && !isEffort(trimmed)) return
+    activeEffortRef.current = trimmed
+    setActiveEffort(trimmed)
+    if (instanceRef.current) {
+      writeStorage(`chat-effort:${instanceRef.current}:${activeProviderRef.current}`, trimmed)
+    }
+  }, [])
+
+  const selectMode = useCallback(
+    (mode: ExecMode | '') => {
+      if (mode && !isExecMode(mode)) return
+      activeModeRef.current = mode
+      setActiveMode(mode)
+      if (instanceRef.current) {
+        writeStorage(`chat-exec-mode:${instanceRef.current}:${activeProviderRef.current}`, mode)
+      }
+      if (mode === 'plan' || mode === 'read-only') {
+        setToolsEnabled(true)
+        setAutoReadEnabled(true)
+      } else if (
+        mode === 'build' ||
+        mode === 'accept-edits' ||
+        mode === 'auto' ||
+        mode === 'workspace-write' ||
+        mode === 'full-access'
+      ) {
+        setToolsEnabled(true)
+      }
+    },
+    [setAutoReadEnabled, setToolsEnabled]
+  )
+
+  const selectAgent = useCallback((agent: string) => {
+    const trimmed = agent.trim()
+    if (trimmed && !isAgentId(trimmed)) return
+    activeAgentRef.current = trimmed
+    setActiveAgent(trimmed)
+    if (instanceRef.current) {
+      writeStorage(`chat-agent:${instanceRef.current}:${activeProviderRef.current}`, trimmed)
+    }
+  }, [])
+
+  const setNativeExtensions = useCallback((enabled: boolean) => {
+    nativeExtensionsRef.current = enabled
+    setNativeExtensionsState(enabled)
+    if (instanceRef.current) {
+      writeLocalStorage(`chat-native-ext:${instanceRef.current}`, enabled ? '1' : '0')
+    }
+  }, [])
+
+  const runExtensionAction = useCallback(
+    (provider: ProviderId, kind: ExtensionKind, action: ExtensionActionName, target: string) => {
+      const cleanTarget = target.trim()
+      if (!isProviderId(provider) || !isExtensionTarget(cleanTarget)) {
+        setExtensionNotice({
+          ok: false,
+          message: '扩展名称包含无效字符或为空',
+          target: cleanTarget,
+          ts: Date.now()
+        })
+        return
+      }
+      const ws = socketRef.current
+      if (!ws || connStateRef.current !== 'ready') {
+        setExtensionNotice({
+          ok: false,
+          message: '对话服务尚未连接，无法执行扩展操作',
+          target: cleanTarget,
+          ts: Date.now()
+        })
+        return
+      }
+      const key = `${provider}:${kind}:${action}:${cleanTarget}`
+      extensionPendingKeyRef.current = key
+      setExtensionPendingKey(key)
+      setExtensionNotice(null)
+      try {
+        ws.send(JSON.stringify(extensionActionPayload(provider, kind, action, cleanTarget)))
+      } catch {
+        extensionPendingKeyRef.current = null
+        setExtensionPendingKey(null)
+        setExtensionNotice({
+          ok: false,
+          message: '发送扩展操作请求失败',
+          target: cleanTarget,
+          ts: Date.now()
+        })
+      }
+    },
+    []
+  )
+
+  const clearExtensionNotice = useCallback(() => {
+    setExtensionNotice(null)
   }, [])
 
   const refreshProviders = useCallback(() => {
@@ -1549,6 +1908,10 @@ export function useChatStream(instanceName: string) {
         mode: toolsEnabledRef.current ? 'tool' : 'chat',
         provider: activeProviderRef.current,
         ...(activeModelRef.current ? { model: activeModelRef.current } : {}),
+        ...(activeEffortRef.current ? { effort: activeEffortRef.current } : {}),
+        ...(activeModeRef.current ? { execMode: activeModeRef.current } : {}),
+        ...(activeAgentRef.current ? { agent: activeAgentRef.current } : {}),
+        nativeExtensions: nativeExtensionsRef.current,
         createdAt: Date.now()
       }
     ]
@@ -1614,7 +1977,13 @@ export function useChatStream(instanceName: string) {
         item.mode === 'tool',
         autoReadRef.current,
         item.provider,
-        item.model
+        item.model,
+        {
+          ...(item.effort ? { effort: item.effort } : {}),
+          ...(item.execMode ? { mode: item.execMode } : {}),
+          ...(item.agent ? { agent: item.agent } : {}),
+          nativeExtensions: item.nativeExtensions ?? nativeExtensionsRef.current
+        }
       )
     },
     [sendRawPrompt]
@@ -1923,8 +2292,16 @@ export function useChatStream(instanceName: string) {
     busy,
     streaming,
     providers,
+    catalogs,
+    catalogLoading,
     activeProvider,
     activeModel,
+    activeEffort,
+    activeMode,
+    activeAgent,
+    nativeExtensions,
+    extensionPendingKey,
+    extensionNotice,
     sessions,
     activeSessionId,
     turns,
@@ -1940,8 +2317,16 @@ export function useChatStream(instanceName: string) {
     deleteSession,
     resetSession,
     setProvider,
+    selectProvider,
     setModel,
+    selectEffort,
+    selectMode,
+    selectAgent,
+    setNativeExtensions,
     refreshProviders,
+    refreshCatalog,
+    runExtensionAction,
+    clearExtensionNotice,
     toolsEnabled,
     setToolsEnabled,
     autoReadEnabled,

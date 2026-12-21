@@ -83,15 +83,49 @@ impl ProviderKind {
                 approval: true,
                 thinking: true,
                 resume: true,
+                effort: true,
+                modes: true,
+                agents: true,
+                plugins: true,
+                mcp: true,
+                commands: true,
+                skills: true,
             },
             Self::Codex | Self::Antigravity | Self::Opencode => ProviderCapabilities {
                 tools: true,
                 approval: false,
                 thinking: true,
                 resume: true,
+                effort: true,
+                modes: true,
+                agents: true,
+                plugins: true,
+                mcp: true,
+                commands: true,
+                skills: true,
             },
         }
     }
+
+    pub(crate) fn default_transport(self) -> &'static str {
+        "cli"
+    }
+}
+
+pub(crate) fn path_env_for(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::Claude => "/config/.local/bin:/usr/local/bin:/usr/bin:/bin",
+        ProviderKind::Opencode => {
+            "/config/.opencode/bin:/config/.local/bin:/usr/local/bin:/usr/bin:/bin"
+        }
+        ProviderKind::Codex | ProviderKind::Antigravity => {
+            "/config/.local/bin:/config/.opencode/bin:/usr/local/bin:/usr/bin:/bin"
+        }
+    }
+}
+
+fn default_cli_transport() -> String {
+    "cli".to_string()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +134,20 @@ pub(crate) struct ProviderCapabilities {
     pub(crate) approval: bool,
     pub(crate) thinking: bool,
     pub(crate) resume: bool,
+    #[serde(default)]
+    pub(crate) effort: bool,
+    #[serde(default)]
+    pub(crate) modes: bool,
+    #[serde(default)]
+    pub(crate) agents: bool,
+    #[serde(default)]
+    pub(crate) plugins: bool,
+    #[serde(default)]
+    pub(crate) mcp: bool,
+    #[serde(default)]
+    pub(crate) commands: bool,
+    #[serde(default)]
+    pub(crate) skills: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +157,8 @@ pub(crate) struct ProviderStatus {
     pub(crate) available: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) version: Option<String>,
+    #[serde(default = "default_cli_transport")]
+    pub(crate) transport: String,
     pub(crate) capabilities: ProviderCapabilities,
 }
 
@@ -503,6 +553,7 @@ pub(crate) fn probe_providers(cfg_root: Option<&Path>) -> Vec<ProviderStatus> {
                 label: kind.label().to_string(),
                 available,
                 version,
+                transport: kind.default_transport().to_string(),
                 capabilities: kind.capabilities(),
             }
         })
@@ -550,9 +601,20 @@ mod tests {
         assert_eq!(oc.version.as_deref(), Some("opencode 1.2.3"));
         assert!(oc.capabilities.tools);
         assert!(!oc.capabilities.approval);
+        assert!(oc.capabilities.effort);
+        assert!(oc.capabilities.modes);
+        assert!(oc.capabilities.agents);
+        assert!(oc.capabilities.plugins);
+        assert!(oc.capabilities.mcp);
+        assert!(oc.capabilities.commands);
+        assert!(oc.capabilities.skills);
+        assert_eq!(oc.transport, "cli");
         let cl = statuses.iter().find(|s| s.id == "claude").unwrap();
         assert!(!cl.available);
         assert!(cl.capabilities.approval);
+        assert_eq!(cl.transport, "cli");
+        assert!(path_env_for(ProviderKind::Opencode).contains(".opencode/bin"));
+        assert!(path_env_for(ProviderKind::Claude).contains(".local/bin"));
     }
 
     #[test]

@@ -152,7 +152,7 @@ export function WorkbenchHeader({
 
   return (
     <Tooltip.Provider delayDuration={200}>
-      <header className="flex h-10 shrink-0 select-none items-center justify-between gap-2 px-2">
+      <header className="flex h-10 shrink-0 select-none items-center justify-between gap-2 pl-2 pr-2 lg:pr-0">
         {/* Left: collapsed sidebar toggles + OpenChamber minimal title stack */}
         <div className="flex min-w-0 items-center gap-1">
           {!sidebarOpen && (
@@ -228,41 +228,45 @@ export function WorkbenchHeader({
           )}
         </div>
 
-        {/* Right: reconnect (only on error) + context ring % + context toggle icon */}
-        <div className="flex shrink-0 items-center gap-1 pr-1">
-          {showReconnect && onReconnect && (
-            <button
-              type="button"
-              onClick={onReconnect}
-              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--status-error)_12%,transparent)] px-2.5 text-[11px] font-medium text-[var(--status-error)] transition-colors hover:bg-[color-mix(in_srgb,var(--status-error)_20%,transparent)]"
-              title={statusLabel}
-            >
-              <RiRefreshLine className="h-3 w-3" />
-              <span>重连</span>
-            </button>
-          )}
+        {/* Right: reconnect (only on error) + context ring % + rail-aligned toggle icon */}
+        <div className="flex shrink-0 items-center">
+          <div className="flex shrink-0 items-center gap-1 pr-1">
+            {showReconnect && onReconnect && (
+              <button
+                type="button"
+                onClick={onReconnect}
+                className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--status-error)_12%,transparent)] px-2.5 text-[11px] font-medium text-[var(--status-error)] transition-colors hover:bg-[color-mix(in_srgb,var(--status-error)_20%,transparent)]"
+                title={statusLabel}
+              >
+                <RiRefreshLine className="h-3 w-3" />
+                <span>重连</span>
+              </button>
+            )}
 
-          {hasTurns && showHeaderContextUsage && (
-            <ContextUsagePill
-              telemetry={telemetry}
-              variant="header"
-              onOpenWorkStatus={onOpenContextDashboard}
-            />
-          )}
+            {hasTurns && showHeaderContextUsage && (
+              <ContextUsagePill
+                telemetry={telemetry}
+                variant="header"
+                onOpenWorkStatus={onOpenContextDashboard}
+              />
+            )}
+          </div>
 
-          <HeaderTip label={workStatusOpen ? '隐藏工作状态栏' : '显示工作状态栏'}>
-            <button
-              type="button"
-              data-work-status-toggle="true"
-              onClick={onToggleWorkStatus}
-              aria-label={workStatusOpen ? '隐藏工作状态栏' : '显示工作状态栏'}
-              aria-pressed={workStatusOpen}
-              data-active={workStatusOpen ? 'true' : 'false'}
-              className="oc-quiet-icon inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md"
-            >
-              <RiLayoutRight2Line className="h-[17px] w-[17px]" />
-            </button>
-          </HeaderTip>
+          <div className="flex shrink-0 items-center justify-center lg:w-10">
+            <HeaderTip label={workStatusOpen ? '隐藏工作状态栏' : '显示工作状态栏'}>
+              <button
+                type="button"
+                data-work-status-toggle="true"
+                onClick={onToggleWorkStatus}
+                aria-label={workStatusOpen ? '隐藏工作状态栏' : '显示工作状态栏'}
+                aria-pressed={workStatusOpen}
+                data-active={workStatusOpen ? 'true' : 'false'}
+                className="oc-quiet-icon inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md"
+              >
+                <RiLayoutRight2Line className="h-[17px] w-[17px]" />
+              </button>
+            </HeaderTip>
+          </div>
         </div>
       </header>
     </Tooltip.Provider>

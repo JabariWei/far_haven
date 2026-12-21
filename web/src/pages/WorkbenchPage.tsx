@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useChatStream } from '@/chat/useChatStream'
 import { SessionSidebar } from '@/components/chat/SessionSidebar'
-import { ChatPane } from '@/components/chat/ChatPane'
+import { ChatPane, type ChatPaneHandle } from '@/components/chat/ChatPane'
 import {
   WORK_STATUS_REQUIRED_WIDTH,
   WorkStatusSidebar
@@ -15,7 +15,8 @@ import { useServerStore } from '@/store/serverStore'
 import {
   useWorkbenchUiStore,
   type DockTab,
-  type SettingsTab
+  type SettingsTab,
+  type WorkStatusSectionId
 } from '@/store/workbenchUiStore'
 import type { TerminalStatusPayload } from '@/terminal-protocol'
 import { PROVIDER_LABELS, type ProviderId } from '@/chat-protocol'
@@ -71,10 +72,13 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
   const setSettingsOpen = useWorkbenchUiStore((s) => s.setSettingsOpen)
   const setWorkStatusOpen = useWorkbenchUiStore((s) => s.setWorkStatusOpen)
   const setWorkStatusOverlayOpen = useWorkbenchUiStore((s) => s.setWorkStatusOverlayOpen)
+  const setWorkStatusSectionExpanded = useWorkbenchUiStore((s) => s.setWorkStatusSectionExpanded)
+  const setWorkStatusSectionVisible = useWorkbenchUiStore((s) => s.setWorkStatusSectionVisible)
 
   const chat = useChatStream(instanceName)
 
   const dockRef = useRef<WorkbenchDockHandle | null>(null)
+  const chatPaneRef = useRef<ChatPaneHandle | null>(null)
   const chatFrameRef = useRef<HTMLDivElement | null>(null)
   const openSeqRef = useRef(0)
 
@@ -284,6 +288,62 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
     [setSettingsOpen]
   )
 
+  const handleOpenWorkStatusSection = useCallback(
+    (section: WorkStatusSectionId) => {
+      setWorkStatusSectionVisible(section, true)
+      setWorkStatusSectionExpanded(section, true)
+      if (!isDesktop) {
+        ensureMounted('status')
+        setMobileView('status')
+        return
+      }
+      if (workStatusFits) setWorkStatusOpen(true)
+      else setWorkStatusOverlayOpen(true)
+    },
+    [
+      ensureMounted,
+      isDesktop,
+      setWorkStatusOpen,
+      setWorkStatusOverlayOpen,
+      setWorkStatusSectionExpanded,
+      setWorkStatusSectionVisible,
+      workStatusFits
+    ]
+  )
+
+  const handleRunTerminalCommand = useCallback(
+    (cmd: string) => {
+      if (!isDesktop) {
+        ensureMounted('terminal')
+        setMobileView('terminal')
+        window.requestAnimationFrame(() => {
+          dockRef.current?.refitTerminal()
+          dockRef.current?.runCommand(cmd)
+        })
+        return
+      }
+      ensureMounted('terminal')
+      setDockTab('terminal', false)
+      window.requestAnimationFrame(() => {
+        dockRef.current?.refitTerminal()
+        dockRef.current?.focusTerminal()
+        dockRef.current?.runCommand(cmd)
+      })
+    },
+    [ensureMounted, isDesktop, setDockTab]
+  )
+
+  const handleInsertComposerText = useCallback(
+    (snippet: string) => {
+      const current = chat.draft
+      const needsSpace = current.length > 0 && !/\s$/.test(current)
+      chat.setDraft(`${current}${needsSpace ? ' ' : ''}${snippet}`)
+      if (!isDesktop) setMobileView('chat')
+      window.requestAnimationFrame(() => chatPaneRef.current?.focusComposer())
+    },
+    [chat, isDesktop]
+  )
+
   const handleJumpToTurn = useCallback((turnId: string) => {
     const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(turnId) : turnId
     const el = document.querySelector(`[data-turn-id="${escaped}"]`)
@@ -488,10 +548,13 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
                 >
                   <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                     <ChatPane
+                      ref={chatPaneRef}
                       chat={chat}
                       instanceName={instanceName}
                       onOpenFile={openFiles}
                       onOpenDockTab={(tab) => openDockTab(tab, false)}
+                      onOpenWorkStatusSection={handleOpenWorkStatusSection}
+                      onRunTerminalCommand={handleRunTerminalCommand}
                       onJumpToTurn={handleJumpToTurn}
                     />
                   </div>
@@ -503,9 +566,17 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
                     activeProvider={chat.activeProvider}
                     activeModel={chat.activeModel}
                     providers={chat.providers}
+                    catalog={chat.catalogs[chat.activeProvider]}
+                    catalogLoading={chat.catalogLoading}
+                    extensionPendingKey={chat.extensionPendingKey}
+                    extensionNotice={chat.extensionNotice}
                     telemetry={telemetry}
-                    onSelectProvider={chat.setProvider}
+                    onSelectProvider={chat.selectProvider}
                     onRefreshProviders={chat.refreshProviders}
+                    onRefreshCatalog={chat.refreshCatalog}
+                    onExtensionAction={chat.runExtensionAction}
+                    onClearExtensionNotice={chat.clearExtensionNotice}
+                    onInsertText={handleInsertComposerText}
                     onOpenDockTab={(tab) => openDockTab(tab, false)}
                     onOpenFile={openFiles}
                     onOpenGit={openGit}
@@ -680,10 +751,13 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
               )}
             >
               <ChatPane
+                ref={chatPaneRef}
                 chat={chat}
                 instanceName={instanceName}
                 onOpenFile={openFiles}
                 onOpenDockTab={(tab) => openDockTab(tab, false)}
+                onOpenWorkStatusSection={handleOpenWorkStatusSection}
+                onRunTerminalCommand={handleRunTerminalCommand}
                 onJumpToTurn={handleJumpToTurn}
               />
             </div>
@@ -758,14 +832,19 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
         desktopUrl={desktopUrl}
         refreshing={refreshing}
         providers={chat.providers}
+        catalogs={chat.catalogs}
+        catalogLoading={chat.catalogLoading}
+        nativeExtensions={chat.nativeExtensions}
         activeProvider={chat.activeProvider}
         activeModel={chat.activeModel}
         toolsEnabled={chat.toolsEnabled}
         autoReadEnabled={chat.autoReadEnabled}
         canChooseMode={chat.canChooseMode}
-        onSelectProvider={chat.setProvider}
+        onSelectProvider={chat.selectProvider}
         onChangeModel={chat.setModel}
         onRefreshProviders={chat.refreshProviders}
+        onRefreshCatalog={chat.refreshCatalog}
+        onToggleNativeExtensions={chat.setNativeExtensions}
         onToggleTools={chat.setToolsEnabled}
         onToggleAutoRead={chat.setAutoReadEnabled}
         onRefreshInstance={() => void refresh()}

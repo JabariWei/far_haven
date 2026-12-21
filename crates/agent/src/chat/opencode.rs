@@ -6,7 +6,8 @@ use super::provider::{
     emit_chunked_text, emit_tool_frame, normalize_tool_name, truncate_text, valid_cli_sid,
 };
 use goldcage_protocol::{
-    MAX_HISTORY_TOOL_INPUT_BYTES, MAX_HISTORY_TOOL_OUTPUT_BYTES, MAX_HISTORY_TOOLS, valid_model_id,
+    MAX_HISTORY_TOOL_INPUT_BYTES, MAX_HISTORY_TOOL_OUTPUT_BYTES, MAX_HISTORY_TOOLS, valid_agent_id,
+    valid_effort, valid_model_id,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -14,6 +15,17 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 const OPENCODE_PATH_ENV: &str = "/config/.opencode/bin:/config/.local/bin:/usr/local/bin:/usr/bin:/bin";
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct OpencodeRunOptions<'a> {
+    pub prompt: &'a str,
+    pub cli_session_id: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub mode: Option<&'a str>,
+    pub agent: Option<&'a str>,
+    pub with_tools: bool,
+}
 
 pub(crate) fn build_command(
     cli_path: &Path,
@@ -23,20 +35,64 @@ pub(crate) fn build_command(
     cli_session_id: Option<&str>,
     model: Option<&str>,
 ) -> Command {
+    build_command_with_options(
+        cli_path,
+        workdir,
+        home,
+        OpencodeRunOptions {
+            prompt,
+            cli_session_id,
+            model,
+            with_tools: true,
+            ..Default::default()
+        },
+    )
+}
+
+pub(crate) fn build_command_with_options(
+    cli_path: &Path,
+    workdir: &Path,
+    home: &Path,
+    opts: OpencodeRunOptions<'_>,
+) -> Command {
     let mut cmd = base_env_command(cli_path, workdir, home, OPENCODE_PATH_ENV);
     cmd.stdin(Stdio::null());
     cmd.args(["run", "--format", "json", "--thinking"]);
-    if let Some(sid) = cli_session_id
+    if let Some(sid) = opts.cli_session_id
         && valid_cli_sid(sid)
     {
         cmd.args(["--session", sid]);
     }
-    if let Some(m) = model
+    if let Some(m) = opts.model
         && valid_model_id(m)
     {
-        cmd.args(["--model", m]);
+        if let Some(e) = opts.effort
+            && valid_effort(e)
+            && !m.contains('#')
+        {
+            let composed = format!("{m}#{e}");
+            if valid_model_id(&composed) {
+                cmd.args(["--model", &composed]);
+            } else {
+                cmd.args(["--model", m]);
+            }
+        } else {
+            cmd.args(["--model", m]);
+        }
     }
-    cmd.arg(prompt);
+    if let Some(a) = opts.agent
+        && valid_agent_id(a)
+    {
+        cmd.args(["--agent", a]);
+    } else if !opts.with_tools || matches!(opts.mode, Some("plan") | Some("read-only")) {
+        cmd.args(["--agent", "plan"]);
+    } else if opts.mode == Some("build") {
+        cmd.args(["--agent", "build"]);
+    }
+    if opts.with_tools && matches!(opts.mode, Some("auto") | Some("full-access")) {
+        cmd.arg("--auto");
+    }
+    cmd.arg(opts.prompt);
     cmd
 }
 
@@ -496,6 +552,166 @@ mod tests {
                 "--model",
                 "anthropic/claude-sonnet-4",
                 "fix the bug",
+            ]
+        );
+    }
+
+    #[test]
+    fn builds_command_with_effort_variant_agent_and_mode() {
+        let cmd = build_command_with_options(
+            Path::new("/usr/local/bin/opencode"),
+            Path::new("/workspace"),
+            Path::new("/config"),
+            OpencodeRunOptions {
+                prompt: "plan refactor",
+                cli_session_id: Some("ses_opt1"),
+                model: Some("openai/gpt-5"),
+                effort: Some("high"),
+                mode: Some("plan"),
+                agent: None,
+                with_tools: true,
+            },
+        );
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "run",
+                "--format",
+                "json",
+                "--thinking",
+                "--session",
+                "ses_opt1",
+                "--model",
+                "openai/gpt-5#high",
+                "--agent",
+                "plan",
+                "plan refactor",
+            ]
+        );
+
+        let cmd_existing_variant = build_command_with_options(
+            Path::new("/usr/local/bin/opencode"),
+            Path::new("/workspace"),
+            Path::new("/config"),
+            OpencodeRunOptions {
+                prompt: "auto fix",
+                model: Some("openai/gpt-5#low"),
+                effort: Some("high"),
+                mode: Some("auto"),
+                with_tools: true,
+                ..Default::default()
+            },
+        );
+        let args2: Vec<_> = cmd_existing_variant
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            args2,
+            vec![
+                "run",
+                "--format",
+                "json",
+                "--thinking",
+                "--model",
+                "openai/gpt-5#low",
+                "--auto",
+                "auto fix",
+            ]
+        );
+
+        let cmd_explicit_agent = build_command_with_options(
+            Path::new("/usr/local/bin/opencode"),
+            Path::new("/workspace"),
+            Path::new("/config"),
+            OpencodeRunOptions {
+                prompt: "review",
+                mode: Some("plan"),
+                agent: Some("custom/reviewer"),
+                with_tools: false,
+                ..Default::default()
+            },
+        );
+        let args3: Vec<_> = cmd_explicit_agent
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            args3,
+            vec![
+                "run",
+                "--format",
+                "json",
+                "--thinking",
+                "--agent",
+                "custom/reviewer",
+                "review",
+            ]
+        );
+
+        let cmd_build = build_command_with_options(
+            Path::new("/usr/local/bin/opencode"),
+            Path::new("/workspace"),
+            Path::new("/config"),
+            OpencodeRunOptions {
+                prompt: "build it",
+                mode: Some("build"),
+                with_tools: true,
+                ..Default::default()
+            },
+        );
+        let args4: Vec<_> = cmd_build
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            args4,
+            vec![
+                "run",
+                "--format",
+                "json",
+                "--thinking",
+                "--agent",
+                "build",
+                "build it",
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_options_and_forces_plan_without_tools() {
+        let cmd = build_command_with_options(
+            Path::new("/usr/local/bin/opencode"),
+            Path::new("/workspace"),
+            Path::new("/config"),
+            OpencodeRunOptions {
+                prompt: "hello",
+                model: Some("bad model!"),
+                effort: Some("bad effort"),
+                agent: Some("-flag"),
+                mode: Some("full-access"),
+                with_tools: false,
+                ..Default::default()
+            },
+        );
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "run",
+                "--format",
+                "json",
+                "--thinking",
+                "--agent",
+                "plan",
+                "hello",
             ]
         );
     }

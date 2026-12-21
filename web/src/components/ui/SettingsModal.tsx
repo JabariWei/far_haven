@@ -22,6 +22,7 @@ import {
   PROVIDER_IDS,
   PROVIDER_LABELS,
   isModelId,
+  type ProviderCatalog,
   type ProviderId,
   type ProviderInfo
 } from '@/chat-protocol'
@@ -43,6 +44,9 @@ export interface SettingsModalProps {
   desktopUrl: string
   refreshing: boolean
   providers: readonly ProviderInfo[]
+  catalogs?: Partial<Record<ProviderId, ProviderCatalog>>
+  catalogLoading?: boolean
+  nativeExtensions?: boolean
   activeProvider: ProviderId
   activeModel: string
   toolsEnabled: boolean
@@ -51,6 +55,8 @@ export interface SettingsModalProps {
   onSelectProvider: (id: ProviderId) => void
   onChangeModel: (model: string) => void
   onRefreshProviders: () => void
+  onRefreshCatalog?: (provider?: ProviderId, refresh?: boolean) => void
+  onToggleNativeExtensions?: (enabled: boolean) => void
   onToggleTools: (enabled: boolean) => void
   onToggleAutoRead: (enabled: boolean) => void
   onRefreshInstance: () => void
@@ -120,6 +126,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   desktopUrl,
   refreshing,
   providers,
+  catalogs,
+  catalogLoading = false,
+  nativeExtensions = true,
   activeProvider,
   activeModel,
   toolsEnabled,
@@ -128,6 +137,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSelectProvider,
   onChangeModel,
   onRefreshProviders,
+  onRefreshCatalog,
+  onToggleNativeExtensions,
   onToggleTools,
   onToggleAutoRead,
   onRefreshInstance,
@@ -532,20 +543,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         选择当前对话使用的开发 CLI 引擎或指定自定义模型 ID。
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={onRefreshProviders}
-                      className="oc-button shrink-0"
-                    >
-                      <RiRefreshLine className="h-3.5 w-3.5" />
-                      刷新检测
-                    </button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {onRefreshCatalog && (
+                        <button
+                          type="button"
+                          onClick={() => onRefreshCatalog(activeProvider, true)}
+                          className="oc-button shrink-0"
+                        >
+                          <RiRefreshLine className={cn('h-3.5 w-3.5', catalogLoading && 'animate-spin')} />
+                          刷新目录
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={onRefreshProviders}
+                        className="oc-button shrink-0"
+                      >
+                        <RiRefreshLine className="h-3.5 w-3.5" />
+                        刷新检测
+                      </button>
+                    </div>
                   </div>
 
                   <div className="mt-5 flex flex-col gap-2">
                     {PROVIDER_IDS.map((id) => {
                       const info = providerMap.get(id)
+                      const cat = catalogs?.[id]
                       const selected = id === activeProvider
+                      const transport = cat?.transport || info?.transport
                       const dotColor = info
                         ? info.available
                           ? 'var(--status-success)'
@@ -569,16 +594,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             aria-hidden="true"
                           />
                           <div className="min-w-0 flex-1">
-                            <div className="text-[13.5px] font-medium text-[var(--surface-foreground)]">
-                              {info?.label || PROVIDER_LABELS[id]}
+                            <div className="flex items-center gap-2 text-[13.5px] font-medium text-[var(--surface-foreground)]">
+                              <span className="truncate">{info?.label || PROVIDER_LABELS[id]}</span>
+                              {transport && transport !== 'cli' && (
+                                <span className="shrink-0 rounded bg-[color-mix(in_srgb,var(--surface-foreground)_8%,transparent)] px-1.5 py-px font-mono text-[10px] font-normal text-[var(--surface-muted-foreground)]">
+                                  {transport}
+                                </span>
+                              )}
                             </div>
-                            <div className="mt-0.5 font-mono text-[11px] text-[var(--surface-muted-foreground)]">
+                            <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--surface-muted-foreground)]" title={info?.version || undefined}>
                               {info
                                 ? info.available
                                   ? info.version || '已就绪'
                                   : '未安装 / 不可用'
                                 : '正在检测…'}
                             </div>
+                            {cat && (
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10.5px] tabular-nums text-[var(--surface-muted-foreground)]">
+                                <span>模型 {cat.models.length}</span>
+                                <span>技能 {cat.skills.length}</span>
+                                <span>命令 {cat.commands.length}</span>
+                                <span>MCP {cat.mcp_servers.length}</span>
+                                <span>插件 {cat.plugins.length}</span>
+                              </div>
+                            )}
                           </div>
                           {selected && (
                             <RiCheckLine className="h-4 w-4 shrink-0 text-[var(--primary-base)]" />
@@ -587,6 +626,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       )
                     })}
                   </div>
+
+                  {onToggleNativeExtensions && (
+                    <div className="mt-5 divide-y divide-[var(--oc-edge-muted)] rounded-xl bg-[var(--surface-muted)] px-4">
+                      <SwitchRow
+                        title="默认启用原生命令 / MCP / 插件"
+                        description="允许 CLI 在会话中加载其原生配置的斜杠命令、MCP 服务与扩展插件。"
+                        checked={nativeExtensions}
+                        onChange={onToggleNativeExtensions}
+                      />
+                    </div>
+                  )}
 
                   <div className="mt-6 rounded-xl bg-[var(--surface-muted)] p-4">
                     <label

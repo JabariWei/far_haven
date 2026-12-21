@@ -24,6 +24,7 @@ export interface DockOpenRequest {
 export interface WorkbenchDockHandle {
   refitTerminal: () => void
   focusTerminal: () => void
+  runCommand: (cmd: string) => void
 }
 
 interface WorkbenchDockProps {
@@ -84,11 +85,27 @@ export const WorkbenchDock = forwardRef<WorkbenchDockHandle, WorkbenchDockProps>
   ref
 ) {
   const terminalRef = useRef<TerminalPaneHandle | null>(null)
+  const pendingCommandRef = useRef<string | null>(null)
 
   useImperativeHandle(ref, () => ({
     refitTerminal: () => terminalRef.current?.refit(),
-    focusTerminal: () => terminalRef.current?.focus()
+    focusTerminal: () => terminalRef.current?.focus(),
+    runCommand: (cmd: string) => {
+      if (terminalRef.current) {
+        terminalRef.current.runCommand(cmd)
+      } else {
+        pendingCommandRef.current = cmd
+      }
+    }
   }))
+
+  useEffect(() => {
+    if (mountedTabs.terminal && pendingCommandRef.current && terminalRef.current) {
+      const cmd = pendingCommandRef.current
+      pendingCommandRef.current = null
+      terminalRef.current.runCommand(cmd)
+    }
+  }, [activeTab, mountedTabs.terminal])
 
   useEffect(() => {
     if (activeTab === 'terminal') {

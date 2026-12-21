@@ -7,6 +7,9 @@ export type WorkStatusSectionId =
   | 'session'
   | 'repository'
   | 'usage'
+  | 'sources'
+  | 'mcp'
+  | 'plugins'
   | 'telemetry'
   | 'activities'
   | 'engines'
@@ -16,6 +19,9 @@ export const DEFAULT_WORK_STATUS_SECTION_ORDER: readonly WorkStatusSectionId[] =
   'session',
   'repository',
   'usage',
+  'sources',
+  'mcp',
+  'plugins',
   'telemetry',
   'activities',
   'engines',
@@ -62,7 +68,7 @@ function sanitizeWorkStatusExpanded(raw: unknown): Record<string, boolean> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...DEFAULT_WORK_STATUS_EXPANDED }
   }
-  const out: Record<string, boolean> = {}
+  const out: Record<string, boolean> = { ...DEFAULT_WORK_STATUS_EXPANDED }
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (typeof v === 'boolean') out[k] = v
   }
@@ -71,7 +77,10 @@ function sanitizeWorkStatusExpanded(raw: unknown): Record<string, boolean> {
 
 const DEFAULT_WORK_STATUS_EXPANDED: Record<string, boolean> = {
   activities: true,
-  engines: true
+  engines: true,
+  mcp: true,
+  sources: false,
+  plugins: false
 }
 
 export const SIDEBAR_MIN = 220

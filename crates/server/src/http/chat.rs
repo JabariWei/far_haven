@@ -32,6 +32,14 @@ enum ClientFrame {
         provider: Option<String>,
         #[serde(default)]
         model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default, deserialize_with = "present_bool")]
+        native_extensions: Option<bool>,
     },
     Cancel {},
     Reset {},
@@ -40,6 +48,19 @@ enum ClientFrame {
         allow: bool,
     },
     Providers {},
+    Catalog {
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default, deserialize_with = "present_bool")]
+        refresh: Option<bool>,
+    },
+    #[serde(rename = "extension_action")]
+    ExtensionAction {
+        provider: String,
+        kind: String,
+        action: String,
+        target: String,
+    },
     Sessions {},
     Create {
         title: String,
@@ -91,17 +112,39 @@ impl WsProtocol for ChatProto {
                 auto_read,
                 provider,
                 model,
+                effort,
+                mode,
+                agent,
+                native_extensions,
             } => ChatCommand::Send {
                 text,
                 tools,
                 auto_read,
                 provider,
                 model,
+                effort,
+                mode,
+                agent,
+                native_extensions,
             },
             ClientFrame::Cancel {} => ChatCommand::Cancel,
             ClientFrame::Reset {} => ChatCommand::Reset,
             ClientFrame::Decision { id, allow } => ChatCommand::Decision { id, allow },
             ClientFrame::Providers {} => ChatCommand::Providers,
+            ClientFrame::Catalog { provider, refresh } => {
+                ChatCommand::Catalog { provider, refresh }
+            }
+            ClientFrame::ExtensionAction {
+                provider,
+                kind,
+                action,
+                target,
+            } => ChatCommand::ExtensionAction {
+                provider,
+                kind,
+                action,
+                target,
+            },
             ClientFrame::Sessions {} => ChatCommand::Sessions,
             ClientFrame::Create {
                 title,

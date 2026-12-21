@@ -31,6 +31,7 @@ import { cn } from '@/lib/utils'
 export interface TerminalPaneHandle {
   refit: () => void
   focus: () => void
+  runCommand: (cmd: string) => void
 }
 
 interface TerminalPaneProps {
@@ -107,6 +108,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
   const readyTimerRef = useRef<number | undefined>(undefined)
   const fitFrameRef = useRef<number | undefined>(undefined)
   const lastSentSizeRef = useRef<TerminalSize | null>(null)
+  const pendingCommandRef = useRef<string | null>(null)
   const onStatusRef = useRef(onStatus)
 
   onStatusRef.current = onStatus
@@ -389,6 +391,11 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
           setStdin(true)
           fitNow()
           updateStatus('ready', null, false)
+          if (pendingCommandRef.current) {
+            const pending = pendingCommandRef.current
+            pendingCommandRef.current = null
+            sendInput(pending)
+          }
           if (!document.hidden) focusIfDesktop()
           break
         case 'output':
@@ -447,9 +454,32 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
 
   openConnectionRef.current = openConnection
 
+  const runCommand = useCallback(
+    (cmd: string) => {
+      const line = cmd.replace(/[\r\n]+$/, '')
+      if (!line) return
+      const payload = `${line}\r`
+      const ws = socketRef.current
+      if (
+        statusRef.current === 'ready' &&
+        readyRef.current &&
+        !terminatingRef.current &&
+        ws &&
+        ws.readyState === WebSocket.OPEN
+      ) {
+        sendInput(payload)
+        focusIfDesktop()
+        return
+      }
+      pendingCommandRef.current = payload
+    },
+    [focusIfDesktop, sendInput]
+  )
+
   useImperativeHandle(ref, () => ({
     refit: fitNow,
-    focus: focusIfDesktop
+    focus: focusIfDesktop,
+    runCommand
   }))
 
   // Update xterm colors live whenever OpenChamber theme preset or mode changes
@@ -492,6 +522,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
 
     return () => {
       mountedRef.current = false
+      pendingCommandRef.current = null
       teardownSocket()
       if (fitFrameRef.current !== undefined) window.cancelAnimationFrame(fitFrameRef.current)
       ro?.disconnect()
@@ -536,6 +567,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
 
   const confirmTerminate = () => {
     setConfirmOpen(false)
+    pendingCommandRef.current = null
     const ws = socketRef.current
     if (statusRef.current !== 'ready' || terminatingRef.current || !readyRef.current || !ws || ws.readyState !== WebSocket.OPEN) {
       return

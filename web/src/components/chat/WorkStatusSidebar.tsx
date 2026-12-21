@@ -3,11 +3,14 @@ import {
   RiArrowDownSLine,
   RiArrowRightSLine,
   RiBarChart2Line,
+  RiBookOpenLine,
   RiChat4Line,
   RiCheckboxCircleLine,
   RiCloseCircleLine,
+  RiCloseLine,
   RiDashboard3Line,
   RiDatabase2Line,
+  RiDeleteBinLine,
   RiDonutChartLine,
   RiErrorWarningLine,
   RiExternalLinkLine,
@@ -17,12 +20,26 @@ import {
   RiGitBranchLine,
   RiListSettingsLine,
   RiLoader4Line,
+  RiPlugLine,
   RiPulseLine,
+  RiPuzzleLine,
   RiRefreshLine,
   RiSparkling2Line,
   RiToolsLine
 } from '@remixicon/react'
-import { PROVIDER_IDS, PROVIDER_LABELS, type ProviderId, type ProviderInfo } from '@/chat-protocol'
+import {
+  PROVIDER_IDS,
+  PROVIDER_LABELS,
+  isExtensionTarget,
+  type CommandExecution,
+  type ExtensionActionName,
+  type ExtensionKind,
+  type McpServerStatus,
+  type ProviderCatalog,
+  type ProviderId,
+  type ProviderInfo
+} from '@/chat-protocol'
+import type { ExtensionNotice } from '@/chat/useChatStream'
 import {
   formatDurationCompact,
   formatTokensCompact,
@@ -52,14 +69,55 @@ export interface WorkStatusSidebarProps {
   activeProvider: ProviderId
   activeModel: string
   providers: readonly ProviderInfo[]
+  catalog?: ProviderCatalog
+  catalogLoading?: boolean
+  extensionPendingKey?: string | null
+  extensionNotice?: ExtensionNotice | null
   telemetry: SessionTelemetry
   onSelectProvider: (id: ProviderId) => void
   onRefreshProviders: () => void
+  onRefreshCatalog?: (provider?: ProviderId, refresh?: boolean) => void
+  onExtensionAction?: (
+    provider: ProviderId,
+    kind: ExtensionKind,
+    action: ExtensionActionName,
+    target: string
+  ) => void
+  onClearExtensionNotice?: () => void
+  onInsertText?: (text: string) => void
   onOpenDockTab: (tab: DockTab) => void
   onOpenFile: (path: string) => void
   onOpenGit: (path: string) => void
   onJumpToTurn?: (turnId: string) => void
   onRequestCloseOverlay?: () => void
+}
+
+const EXECUTION_BADGES: Record<CommandExecution, string> = {
+  native: '原生',
+  web: '面板',
+  terminal: '终端'
+}
+
+const MCP_STATUS_LABELS: Record<McpServerStatus, string> = {
+  connected: '已连接',
+  enabled: '已启用',
+  disabled: '已禁用',
+  error: '异常',
+  unknown: '未知'
+}
+
+function mcpDotColor(status: McpServerStatus): string {
+  switch (status) {
+    case 'connected':
+    case 'enabled':
+      return 'var(--status-success)'
+    case 'error':
+      return 'var(--status-error)'
+    case 'unknown':
+      return 'var(--status-warning)'
+    default:
+      return 'color-mix(in srgb, var(--surface-foreground) 25%, transparent)'
+  }
 }
 
 type ValueTone = 'default' | 'muted' | 'success' | 'warning' | 'error'
@@ -348,9 +406,17 @@ export function WorkStatusSidebar({
   activeProvider,
   activeModel,
   providers,
+  catalog,
+  catalogLoading = false,
+  extensionPendingKey = null,
+  extensionNotice = null,
   telemetry,
   onSelectProvider,
   onRefreshProviders,
+  onRefreshCatalog,
+  onExtensionAction,
+  onClearExtensionNotice,
+  onInsertText,
   onOpenDockTab,
   onOpenFile,
   onOpenGit,
@@ -362,6 +428,8 @@ export function WorkStatusSidebar({
   const [sectionsDialogOpen, setSectionsDialogOpen] = useState(false)
   const [gitSummary, setGitSummary] = useState<GitSummary | null>(null)
   const [gitLoading, setGitLoading] = useState(false)
+  const [pluginDraft, setPluginDraft] = useState('')
+  const [pluginError, setPluginError] = useState('')
 
   const asideRef = useRef<HTMLElement | null>(null)
   const gitSeqRef = useRef(0)
@@ -635,6 +703,362 @@ export function WorkStatusSidebar({
           </CollapsibleSection>
         )
 
+      case 'sources': {
+        const skills = catalog?.skills ?? []
+        const commands = catalog?.commands ?? []
+        return (
+          <CollapsibleSection
+            key={id}
+            id="sources"
+            title="上下文来源"
+            icon={RiBookOpenLine}
+            summary={`${skills.length} 技能 · ${commands.length} 命令`}
+            titleAction={
+              onRefreshCatalog ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onRefreshCatalog(activeProvider, true)
+                  }}
+                  aria-label="刷新技能与命令"
+                  title="刷新技能与命令"
+                  className="oc-quiet-icon inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border-0 bg-transparent"
+                >
+                  {catalogLoading ? (
+                    <RiLoader4Line className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <RiRefreshLine className="h-3 w-3" />
+                  )}
+                </button>
+              ) : undefined
+            }
+          >
+            <div className="oc-scroll flex max-h-[16rem] flex-col overflow-y-auto">
+              {skills.length === 0 && commands.length === 0 ? (
+                <StatusNote>
+                  {catalogLoading ? '正在加载技能与命令…' : '当前引擎暂无已加载技能或命令'}
+                </StatusNote>
+              ) : (
+                <>
+                  {skills.length > 0 && (
+                    <div className="mb-1">
+                      <div className="px-1 py-0.5 text-[10.5px] font-medium text-[var(--surface-muted-foreground)]">
+                        Skills 技能
+                      </div>
+                      {skills.map((skill) => {
+                        const token = skill.trigger?.trim() || `$${skill.name}`
+                        return (
+                          <StatusRow
+                            key={`skill:${skill.source}:${skill.name}`}
+                            label={<span className="font-mono text-[12px]">{token}</span>}
+                            detail={skill.description || undefined}
+                            value={
+                              <span className="text-[10.5px] text-[var(--surface-muted-foreground)]">
+                                {skill.source}
+                              </span>
+                            }
+                            title={skill.description ? `${token} · ${skill.description}` : `点击插入 ${token}`}
+                            onClick={onInsertText ? () => onInsertText(`${token} `) : undefined}
+                          />
+                        )
+                      })}
+                    </div>
+                  )}
+                  {commands.length > 0 && (
+                    <div>
+                      <div className="px-1 py-0.5 text-[10.5px] font-medium text-[var(--surface-muted-foreground)]">
+                        命令
+                      </div>
+                      {commands.map((cmd) => {
+                        const norm = cmd.name.trim().replace(/^\/+/, '')
+                        return (
+                          <StatusRow
+                            key={`cmd:${cmd.source}:${norm}`}
+                            label={<span className="font-mono text-[12px]">/{norm}</span>}
+                            detail={cmd.description || undefined}
+                            value={
+                              <span className="rounded bg-[color-mix(in_srgb,var(--surface-foreground)_7%,transparent)] px-1 py-px text-[10px] text-[var(--surface-muted-foreground)]">
+                                {EXECUTION_BADGES[cmd.execution]}
+                              </span>
+                            }
+                            title={cmd.description ? `/${norm} · ${cmd.description}` : `点击插入 /${norm}`}
+                            onClick={onInsertText ? () => onInsertText(`/${norm} `) : undefined}
+                          />
+                        )
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </CollapsibleSection>
+        )
+      }
+
+      case 'mcp': {
+        const servers = catalog?.mcp_servers ?? []
+        const enabledCount = servers.filter(
+          (s) => s.status === 'connected' || s.status === 'enabled'
+        ).length
+        return (
+          <CollapsibleSection
+            key={id}
+            id="mcp"
+            title="MCP"
+            icon={RiPlugLine}
+            defaultExpanded
+            summary={`${enabledCount}/${servers.length}`}
+            titleAction={
+              onRefreshCatalog ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onRefreshCatalog(activeProvider, true)
+                  }}
+                  aria-label="刷新 MCP 状态"
+                  title="刷新 MCP 状态"
+                  className="oc-quiet-icon inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border-0 bg-transparent"
+                >
+                  {catalogLoading ? (
+                    <RiLoader4Line className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <RiRefreshLine className="h-3 w-3" />
+                  )}
+                </button>
+              ) : undefined
+            }
+          >
+            <div className="oc-scroll flex max-h-[14rem] flex-col overflow-y-auto">
+              {servers.length === 0 ? (
+                <StatusNote>
+                  {catalogLoading ? '正在加载 MCP 服务…' : '未配置 MCP 服务'}
+                </StatusNote>
+              ) : (
+                servers.map((srv) => {
+                  const isOn = srv.status === 'connected' || srv.status === 'enabled'
+                  const nextAction: ExtensionActionName = isOn ? 'disable' : 'enable'
+                  const actionKey = `${activeProvider}:mcp:${nextAction}:${srv.name}`
+                  const isPending = extensionPendingKey === actionKey
+                  const dot = (
+                    <span
+                      className="mx-[3px] h-[6px] w-[6px] shrink-0 rounded-full"
+                      style={{ backgroundColor: mcpDotColor(srv.status) }}
+                      aria-hidden="true"
+                    />
+                  )
+                  return (
+                    <StatusRow
+                      key={srv.name}
+                      leading={dot}
+                      label={srv.name}
+                      detail={
+                        srv.transport || srv.target
+                          ? [srv.transport, srv.target].filter(Boolean).join(' · ')
+                          : MCP_STATUS_LABELS[srv.status]
+                      }
+                      title={`${srv.name} · ${MCP_STATUS_LABELS[srv.status]}${srv.target ? ` (${srv.target})` : ''}`}
+                      value={
+                        isPending ? (
+                          <RiLoader4Line className="h-3.5 w-3.5 animate-spin text-[var(--primary-base)]" />
+                        ) : srv.manageable && onExtensionAction ? (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={isOn}
+                            aria-label={`${isOn ? '禁用' : '启用'} MCP ${srv.name}`}
+                            data-checked={isOn ? 'true' : 'false'}
+                            disabled={Boolean(extensionPendingKey)}
+                            onClick={() =>
+                              onExtensionAction(activeProvider, 'mcp', nextAction, srv.name)
+                            }
+                            className="oc-switch scale-[0.76] origin-right"
+                          >
+                            <span className="oc-switch-thumb" />
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-[var(--surface-muted-foreground)]">
+                            {srv.transport || MCP_STATUS_LABELS[srv.status]}
+                          </span>
+                        )
+                      }
+                    />
+                  )
+                })
+              )}
+            </div>
+          </CollapsibleSection>
+        )
+      }
+
+      case 'plugins': {
+        const plugins = catalog?.plugins ?? []
+        const enabledCount = plugins.filter((p) => p.enabled).length
+        const submitInstall = () => {
+          const target = pluginDraft.trim()
+          if (!target || !isExtensionTarget(target)) {
+            setPluginError('插件标识格式无效')
+            return
+          }
+          setPluginError('')
+          onExtensionAction?.(activeProvider, 'plugin', 'install', target)
+          setPluginDraft('')
+        }
+        const installPending =
+          extensionPendingKey !== null &&
+          extensionPendingKey.startsWith(`${activeProvider}:plugin:install:`)
+        return (
+          <CollapsibleSection
+            key={id}
+            id="plugins"
+            title="插件"
+            icon={RiPuzzleLine}
+            summary={`${enabledCount}/${plugins.length}`}
+            titleAction={
+              onRefreshCatalog ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onRefreshCatalog(activeProvider, true)
+                  }}
+                  aria-label="刷新插件列表"
+                  title="刷新插件列表"
+                  className="oc-quiet-icon inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border-0 bg-transparent"
+                >
+                  {catalogLoading ? (
+                    <RiLoader4Line className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <RiRefreshLine className="h-3 w-3" />
+                  )}
+                </button>
+              ) : undefined
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              {plugins.length === 0 ? (
+                <StatusNote>
+                  {catalogLoading ? '正在加载插件列表…' : '暂无已安装插件'}
+                </StatusNote>
+              ) : (
+                <div className="oc-scroll flex max-h-[14rem] flex-col overflow-y-auto">
+                  {plugins.map((plugin) => {
+                    const toggleAction: ExtensionActionName = plugin.enabled ? 'disable' : 'enable'
+                    const toggleKey = `${activeProvider}:plugin:${toggleAction}:${plugin.id}`
+                    const uninstallKey = `${activeProvider}:plugin:uninstall:${plugin.id}`
+                    const isPending =
+                      extensionPendingKey === toggleKey || extensionPendingKey === uninstallKey
+                    const detail = [plugin.version, plugin.source].filter(Boolean).join(' · ')
+                    return (
+                      <StatusRow
+                        key={plugin.id}
+                        label={plugin.name || plugin.id}
+                        detail={detail || plugin.description || undefined}
+                        title={[plugin.name, plugin.id, plugin.version, plugin.description]
+                          .filter(Boolean)
+                          .join(' · ')}
+                        muted={!plugin.enabled}
+                        value={
+                          isPending ? (
+                            <RiLoader4Line className="h-3.5 w-3.5 animate-spin text-[var(--primary-base)]" />
+                          ) : plugin.manageable && onExtensionAction ? (
+                            <span className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={plugin.enabled}
+                                aria-label={`${plugin.enabled ? '禁用' : '启用'}插件 ${plugin.name}`}
+                                data-checked={plugin.enabled ? 'true' : 'false'}
+                                disabled={Boolean(extensionPendingKey)}
+                                onClick={() =>
+                                  onExtensionAction(
+                                    activeProvider,
+                                    'plugin',
+                                    toggleAction,
+                                    plugin.id
+                                  )
+                                }
+                                className="oc-switch scale-[0.74] origin-right"
+                              >
+                                <span className="oc-switch-thumb" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(extensionPendingKey)}
+                                aria-label={`卸载插件 ${plugin.name}`}
+                                title={`卸载插件 ${plugin.name}`}
+                                onClick={() =>
+                                  onExtensionAction(
+                                    activeProvider,
+                                    'plugin',
+                                    'uninstall',
+                                    plugin.id
+                                  )
+                                }
+                                className="oc-quiet-icon inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border-0 bg-transparent hover:!text-[var(--status-error)] disabled:opacity-40"
+                              >
+                                <RiDeleteBinLine className="h-3 w-3" />
+                              </button>
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-[var(--surface-muted-foreground)]">
+                              {plugin.enabled ? '已启用' : '已禁用'}
+                            </span>
+                          )
+                        }
+                      />
+                    )
+                  })}
+                </div>
+              )}
+
+              {onExtensionAction && (
+                <div className="px-1 pt-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={pluginDraft}
+                      disabled={installPending}
+                      onChange={(e) => {
+                        setPluginDraft(e.target.value)
+                        if (pluginError) setPluginError('')
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          submitInstall()
+                        }
+                      }}
+                      placeholder="安装插件 ID / 包名"
+                      aria-label="安装插件"
+                      className="h-7 min-w-0 flex-1 rounded-md border border-[var(--interactive-border)] bg-[var(--surface-background)] px-2 font-mono text-[11px] text-[var(--surface-foreground)] outline-none focus:border-[var(--primary-base)]"
+                    />
+                    <button
+                      type="button"
+                      disabled={installPending || Boolean(extensionPendingKey)}
+                      onClick={submitInstall}
+                      className="oc-button h-7 shrink-0 px-2.5 text-[11px]"
+                    >
+                      {installPending ? (
+                        <RiLoader4Line className="h-3 w-3 animate-spin" />
+                      ) : (
+                        '安装'
+                      )}
+                    </button>
+                  </div>
+                  {pluginError && (
+                    <p className="m-0 mt-1 text-[10.5px] text-[var(--status-error)]">
+                      {pluginError}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          </CollapsibleSection>
+        )
+      }
+
       case 'telemetry':
         return (
           <CollapsibleSection
@@ -798,15 +1222,25 @@ export function WorkStatusSidebar({
                     title={p.version ? `${p.label} ${p.version}` : p.available ? p.label : '未检测到 CLI'}
                     onClick={p.available ? () => onSelectProvider(p.id) : undefined}
                     value={
-                      isActive ? (
-                        <span className="rounded-full bg-[color-mix(in_srgb,var(--primary-base)_14%,transparent)] px-1.5 py-px text-[10.5px] font-medium text-[var(--primary-base)]">
-                          当前
-                        </span>
-                      ) : (
-                        <StatusValue tone="muted">
-                          {p.available ? (p.version ? p.version.slice(0, 12) : '可用') : '不可用'}
-                        </StatusValue>
-                      )
+                      <span className="flex min-w-0 items-center gap-1">
+                        {p.transport && p.transport !== 'cli' && (
+                          <span className="shrink-0 rounded bg-[color-mix(in_srgb,var(--surface-foreground)_7%,transparent)] px-1 py-px font-mono text-[9.5px] text-[var(--surface-muted-foreground)]">
+                            {p.transport === 'app-server' ? 'app-server' : p.transport}
+                          </span>
+                        )}
+                        {isActive ? (
+                          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--primary-base)_14%,transparent)] px-1.5 py-px text-[10.5px] font-medium text-[var(--primary-base)]">
+                            当前
+                          </span>
+                        ) : (
+                          <span
+                            className="max-w-[96px] truncate text-[12px] text-[var(--surface-muted-foreground)]"
+                            title={p.version || undefined}
+                          >
+                            {p.available ? p.version || '可用' : '不可用'}
+                          </span>
+                        )}
+                      </span>
                     }
                   />
                 )
@@ -895,6 +1329,29 @@ export function WorkStatusSidebar({
             overlay ? 'p-2.5' : 'p-3'
           )}
         >
+          {extensionNotice && (
+            <div
+              role="status"
+              className={cn(
+                'mb-3 flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] leading-snug',
+                extensionNotice.ok
+                  ? 'border-[color-mix(in_srgb,var(--status-success)_30%,transparent)] bg-[color-mix(in_srgb,var(--status-success)_8%,transparent)] text-[var(--status-success)]'
+                  : 'border-[color-mix(in_srgb,var(--status-error)_30%,transparent)] bg-[color-mix(in_srgb,var(--status-error)_8%,transparent)] text-[var(--status-error)]'
+              )}
+            >
+              <span className="min-w-0 flex-1 break-words">{extensionNotice.message}</span>
+              {onClearExtensionNotice && (
+                <button
+                  type="button"
+                  onClick={onClearExtensionNotice}
+                  aria-label="关闭通知"
+                  className="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-current opacity-70 hover:opacity-100"
+                >
+                  <RiCloseLine className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
           {visibleOrderedSections.map((id) => renderSection(id))}
         </div>
       )}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import {
   RiArrowDownLine,
@@ -20,29 +20,52 @@ import { ChatQueueStrip } from './ChatQueueStrip'
 import { ChatTurnView } from './ChatTurnView'
 import { WorkingStatusPill } from './WorkingStatusPill'
 import { computeSessionTelemetry } from '@/chat/usageTelemetry'
-import { useWorkbenchUiStore, type DockTab } from '@/store/workbenchUiStore'
+import { useWorkbenchUiStore, type DockTab, type WorkStatusSectionId } from '@/store/workbenchUiStore'
 import { cn } from '@/lib/utils'
+
+export interface ChatPaneHandle {
+  focusComposer: () => void
+  openModelPicker: () => void
+  openEffortPicker: () => void
+  openModePicker: () => void
+}
 
 export interface ChatPaneProps {
   chat: ChatStreamController
   instanceName: string
   onOpenFile?: (path: string) => void
   onOpenDockTab?: (tab: DockTab) => void
+  onOpenWorkStatusSection?: (section: WorkStatusSectionId) => void
+  onRunTerminalCommand?: (cmd: string) => void
   onJumpToTurn?: (turnId: string) => void
 }
 
-export const ChatPane: React.FC<ChatPaneProps> = ({
-  chat,
-  instanceName,
-  onOpenFile,
-  onOpenDockTab,
-  onJumpToTurn
-}) => {
+export const ChatPane = forwardRef<ChatPaneHandle, ChatPaneProps>(function ChatPane(
+  {
+    chat,
+    instanceName,
+    onOpenFile,
+    onOpenDockTab,
+    onOpenWorkStatusSection,
+    onRunTerminalCommand,
+    onJumpToTurn
+  },
+  ref
+) {
   const composerRef = useRef<ChatComposerHandle | null>(null)
   const [showExample, setShowExample] = useState(false)
   const [copyState, setCopyState] = useState<{ key: string; ok: boolean } | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
   const copyTimerRef = useRef<number | null>(null)
+
+  useImperativeHandle(ref, () => ({
+    focusComposer: () => composerRef.current?.focus(),
+    openModelPicker: () => composerRef.current?.openModelPicker(),
+    openEffortPicker: () => composerRef.current?.openEffortPicker(),
+    openModePicker: () => composerRef.current?.openModePicker()
+  }))
+
+  const activeCatalog = chat.catalogs[chat.activeProvider]
 
   const expandReasoningWhileStreaming = useWorkbenchUiStore((s) => s.expandReasoningWhileStreaming)
   const filesIndex = useWorkspaceFilesIndex(instanceName)
@@ -152,35 +175,121 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   )
 
   const handleSlashCommand = useCallback(
-    (cmd: string) => {
-      switch (cmd) {
+    (rawInput: string) => {
+      const trimmed = rawInput.trim()
+      if (!trimmed) return
+      const token = trimmed.replace(/^\/+/, '').split(/\s+/)[0].toLowerCase()
+      const rawText = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+
+      // 1. Fixed workbench commands
+      switch (token) {
         case 'claude':
         case 'codex':
         case 'antigravity':
         case 'opencode':
-          chat.setProvider(cmd)
-          break
+          chat.setProvider(token)
+          return
         case 'clear':
           if (chat.canReset) setConfirmReset(true)
-          break
+          return
         case 'new':
           if (!chat.menuDisabled) {
             chat.createSession(`会话 ${chat.sessions.length + 1}`, chat.activeProvider)
           }
-          break
-        case 'mode':
-          if (chat.canChooseMode) chat.setToolsEnabled(!chat.toolsEnabled)
-          break
-        case 'status':
+          return
         case 'files':
         case 'git':
         case 'preview':
         case 'terminal':
-          onOpenDockTab?.(cmd)
-          break
+          onOpenDockTab?.(token)
+          return
       }
+
+      const routeWebCommand = (name: string) => {
+        switch (name) {
+          case 'model':
+            composerRef.current?.openModelPicker()
+            break
+          case 'effort':
+            composerRef.current?.openEffortPicker()
+            break
+          case 'mode':
+            if (
+              (activeCatalog?.modes?.length ?? 0) > 0 ||
+              (activeCatalog?.agents?.length ?? 0) > 0
+            ) {
+              composerRef.current?.openModePicker()
+            } else if (chat.canChooseMode) {
+              chat.setToolsEnabled(!chat.toolsEnabled)
+            }
+            break
+          case 'mcp':
+            onOpenWorkStatusSection?.('mcp')
+            break
+          case 'plugin':
+          case 'plugins':
+            onOpenWorkStatusSection?.('plugins')
+            break
+          case 'status':
+          case 'usage':
+            if (onOpenWorkStatusSection) onOpenWorkStatusSection('usage')
+            else onOpenDockTab?.('status')
+            break
+          default:
+            onOpenDockTab?.('status')
+            break
+        }
+      }
+
+      // 2. Catalog-driven 3-category routing
+      const catCmd = activeCatalog?.commands.find(
+        (c) => c.name.trim().replace(/^\/+/, '').toLowerCase() === token
+      )
+      if (catCmd) {
+        if (catCmd.execution === 'web') {
+          routeWebCommand(token)
+          return
+        }
+        if (catCmd.execution === 'terminal') {
+          const fallback = `${chat.activeProvider} ${token}`
+          const cmdLine = catCmd.terminal_cmd?.trim() || fallback
+          if (onRunTerminalCommand) onRunTerminalCommand(cmdLine)
+          else onOpenDockTab?.('terminal')
+          return
+        }
+        // native: send full command straight to CLI
+        handleSubmit(rawText)
+        return
+      }
+
+      // 3. Built-in web UI commands even before catalog arrives
+      if (
+        token === 'model' ||
+        token === 'effort' ||
+        token === 'mode' ||
+        token === 'mcp' ||
+        token === 'plugin' ||
+        token === 'plugins' ||
+        token === 'status' ||
+        token === 'usage'
+      ) {
+        routeWebCommand(token)
+        return
+      }
+
+      // 4. Unrecognized /command -> forward natively to CLI
+      handleSubmit(rawText)
     },
-    [chat, onOpenDockTab]
+    [
+      activeCatalog?.agents?.length,
+      activeCatalog?.commands,
+      activeCatalog?.modes?.length,
+      chat,
+      handleSubmit,
+      onOpenDockTab,
+      onOpenWorkStatusSection,
+      onRunTerminalCommand
+    ]
   )
 
   const composerElement = (
@@ -191,9 +300,20 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       providers={chat.providers}
       activeProvider={chat.activeProvider}
       activeModel={chat.activeModel}
-      onSelectProvider={chat.setProvider}
+      catalog={activeCatalog}
+      catalogLoading={chat.catalogLoading}
+      activeEffort={chat.activeEffort}
+      activeMode={chat.activeMode}
+      activeAgent={chat.activeAgent}
+      nativeExtensions={chat.nativeExtensions}
+      onSelectProvider={chat.selectProvider}
       onChangeModel={chat.setModel}
+      onSelectEffort={chat.selectEffort}
+      onSelectMode={chat.selectMode}
+      onSelectAgent={chat.selectAgent}
+      onToggleNativeExtensions={chat.setNativeExtensions}
       onRefreshProviders={chat.refreshProviders}
+      onRefreshCatalog={chat.refreshCatalog}
       toolsEnabled={chat.toolsEnabled}
       onToggleTools={chat.setToolsEnabled}
       autoReadEnabled={chat.autoReadEnabled}
@@ -528,6 +648,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       </footer>
     </section>
   )
-}
+})
 
 export default ChatPane
