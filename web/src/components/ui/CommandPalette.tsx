@@ -8,6 +8,7 @@ import {
   RiFolder3Line,
   RiGitBranchLine,
   RiLayoutLeftLine,
+  RiLayoutRight2Line,
   RiLayoutRightLine,
   RiMoonLine,
   RiPaletteLine,
@@ -35,6 +36,7 @@ interface CommandPaletteProps {
   onOpenDockTab: (tab: DockTab) => void
   onToggleSidebar: () => void
   onToggleDock: () => void
+  onToggleWorkStatus?: () => void
   onGoBack: () => void
 }
 
@@ -46,6 +48,7 @@ export function CommandPalette({
   onOpenDockTab,
   onToggleSidebar,
   onToggleDock,
+  onToggleWorkStatus,
   onGoBack
 }: CommandPaletteProps) {
   const open = useWorkbenchUiStore((s) => s.commandPaletteOpen)
@@ -144,6 +147,12 @@ export function CommandPalette({
                   <RiLayoutLeftLine className="w-4 h-4 text-[var(--surface-muted-foreground)]" />
                   <span>切换左侧会话栏</span>
                 </Command.Item>
+                {onToggleWorkStatus && (
+                  <Command.Item onSelect={() => run(onToggleWorkStatus)}>
+                    <RiLayoutRight2Line className="w-4 h-4 text-[var(--surface-muted-foreground)]" />
+                    <span>切换右侧工作状态栏</span>
+                  </Command.Item>
+                )}
                 <Command.Item onSelect={() => run(onToggleDock)}>
                   <RiLayoutRightLine className="w-4 h-4 text-[var(--surface-muted-foreground)]" />
                   <span>切换辅助面板显示</span>

@@ -7,7 +7,7 @@ import {
   RiEditBoxLine,
   RiExternalLinkLine,
   RiLayoutLeftLine,
-  RiLayoutRightLine,
+  RiLayoutRight2Line,
   RiMoreLine,
   RiRefreshLine,
   RiSettings3Line
@@ -27,13 +27,15 @@ interface WorkbenchHeaderProps {
   statusTone: 'ready' | 'busy' | 'error'
   desktopUrl: string
   sidebarOpen: boolean
-  contextOpen: boolean
+  workStatusOpen: boolean
+  showHeaderContextUsage: boolean
   showReconnect?: boolean
   canReset?: boolean
   onGoBack: () => void
   onToggleSidebar: () => void
   onCreateSession: () => void
-  onToggleContext: () => void
+  onOpenContextDashboard: () => void
+  onToggleWorkStatus: () => void
   onReconnect?: () => void
   onResetSession?: () => void
   onRefresh: () => void
@@ -67,13 +69,15 @@ export function WorkbenchHeader({
   statusTone,
   desktopUrl,
   sidebarOpen,
-  contextOpen,
+  workStatusOpen,
+  showHeaderContextUsage,
   showReconnect = false,
   canReset = false,
   onGoBack,
   onToggleSidebar,
   onCreateSession,
-  onToggleContext,
+  onOpenContextDashboard,
+  onToggleWorkStatus,
   onReconnect,
   onResetSession,
   onRefresh,
@@ -238,23 +242,25 @@ export function WorkbenchHeader({
             </button>
           )}
 
-          {hasTurns && (
+          {hasTurns && showHeaderContextUsage && (
             <ContextUsagePill
               telemetry={telemetry}
               variant="header"
-              onOpenWorkStatus={onToggleContext}
+              onOpenWorkStatus={onOpenContextDashboard}
             />
           )}
 
-          <HeaderTip label={contextOpen ? '收起上下文面板' : '打开上下文面板'}>
+          <HeaderTip label={workStatusOpen ? '隐藏工作状态栏' : '显示工作状态栏'}>
             <button
               type="button"
-              onClick={onToggleContext}
-              aria-label={contextOpen ? '收起上下文面板' : '打开上下文面板'}
-              data-active={contextOpen ? 'true' : 'false'}
+              data-work-status-toggle="true"
+              onClick={onToggleWorkStatus}
+              aria-label={workStatusOpen ? '隐藏工作状态栏' : '显示工作状态栏'}
+              aria-pressed={workStatusOpen}
+              data-active={workStatusOpen ? 'true' : 'false'}
               className="oc-quiet-icon inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md"
             >
-              <RiLayoutRightLine className="h-[17px] w-[17px]" />
+              <RiLayoutRight2Line className="h-[17px] w-[17px]" />
             </button>
           </HeaderTip>
         </div>

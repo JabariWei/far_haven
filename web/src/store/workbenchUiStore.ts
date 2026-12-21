@@ -3,6 +3,76 @@ import { create } from 'zustand'
 export type DockTab = 'status' | 'files' | 'git' | 'preview' | 'terminal'
 export type DockPosition = 'right' | 'bottom'
 export type SettingsTab = 'general' | 'appearance' | 'chat' | 'engines' | 'workspace'
+export type WorkStatusSectionId =
+  | 'session'
+  | 'repository'
+  | 'usage'
+  | 'telemetry'
+  | 'activities'
+  | 'engines'
+  | 'files'
+
+export const DEFAULT_WORK_STATUS_SECTION_ORDER: readonly WorkStatusSectionId[] = [
+  'session',
+  'repository',
+  'usage',
+  'telemetry',
+  'activities',
+  'engines',
+  'files'
+]
+
+const VALID_WORK_STATUS_SECTIONS: ReadonlySet<string> = new Set(DEFAULT_WORK_STATUS_SECTION_ORDER)
+
+function isWorkStatusSectionId(value: unknown): value is WorkStatusSectionId {
+  return typeof value === 'string' && VALID_WORK_STATUS_SECTIONS.has(value)
+}
+
+function sanitizeWorkStatusOrder(raw: unknown): WorkStatusSectionId[] {
+  const seen = new Set<WorkStatusSectionId>()
+  const out: WorkStatusSectionId[] = []
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (isWorkStatusSectionId(item) && !seen.has(item)) {
+        seen.add(item)
+        out.push(item)
+      }
+    }
+  }
+  for (const id of DEFAULT_WORK_STATUS_SECTION_ORDER) {
+    if (!seen.has(id)) out.push(id)
+  }
+  return out
+}
+
+function sanitizeWorkStatusHidden(raw: unknown): WorkStatusSectionId[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<WorkStatusSectionId>()
+  const out: WorkStatusSectionId[] = []
+  for (const item of raw) {
+    if (isWorkStatusSectionId(item) && !seen.has(item)) {
+      seen.add(item)
+      out.push(item)
+    }
+  }
+  return out
+}
+
+function sanitizeWorkStatusExpanded(raw: unknown): Record<string, boolean> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_WORK_STATUS_EXPANDED }
+  }
+  const out: Record<string, boolean> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'boolean') out[k] = v
+  }
+  return out
+}
+
+const DEFAULT_WORK_STATUS_EXPANDED: Record<string, boolean> = {
+  activities: true,
+  engines: true
+}
 
 export const SIDEBAR_MIN = 220
 export const SIDEBAR_MAX = 380
@@ -25,6 +95,10 @@ interface PersistedLayout {
   expandReasoningWhileStreaming: boolean
   codeBlockLineWrap: boolean
   pinnedSessionIds: string[]
+  workStatusOpen: boolean
+  workStatusHiddenSections: WorkStatusSectionId[]
+  workStatusSectionOrder: WorkStatusSectionId[]
+  workStatusExpandedSections: Record<string, boolean>
 }
 
 const DEFAULT_LAYOUT: PersistedLayout = {
@@ -38,7 +112,11 @@ const DEFAULT_LAYOUT: PersistedLayout = {
   dockBottomHeight: 280,
   expandReasoningWhileStreaming: true,
   codeBlockLineWrap: false,
-  pinnedSessionIds: []
+  pinnedSessionIds: [],
+  workStatusOpen: true,
+  workStatusHiddenSections: [],
+  workStatusSectionOrder: [...DEFAULT_WORK_STATUS_SECTION_ORDER],
+  workStatusExpandedSections: { ...DEFAULT_WORK_STATUS_EXPANDED }
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -89,7 +167,14 @@ function loadLayout(): PersistedLayout {
           : DEFAULT_LAYOUT.codeBlockLineWrap,
       pinnedSessionIds: Array.isArray(parsed.pinnedSessionIds)
         ? parsed.pinnedSessionIds.filter((id): id is string => typeof id === 'string')
-        : DEFAULT_LAYOUT.pinnedSessionIds
+        : DEFAULT_LAYOUT.pinnedSessionIds,
+      workStatusOpen:
+        typeof parsed.workStatusOpen === 'boolean'
+          ? parsed.workStatusOpen
+          : DEFAULT_LAYOUT.workStatusOpen,
+      workStatusHiddenSections: sanitizeWorkStatusHidden(parsed.workStatusHiddenSections),
+      workStatusSectionOrder: sanitizeWorkStatusOrder(parsed.workStatusSectionOrder),
+      workStatusExpandedSections: sanitizeWorkStatusExpanded(parsed.workStatusExpandedSections)
     }
   } catch {
     return DEFAULT_LAYOUT
@@ -109,7 +194,11 @@ function saveLayout(state: PersistedLayout): void {
       dockBottomHeight: state.dockBottomHeight,
       expandReasoningWhileStreaming: state.expandReasoningWhileStreaming,
       codeBlockLineWrap: state.codeBlockLineWrap,
-      pinnedSessionIds: state.pinnedSessionIds
+      pinnedSessionIds: state.pinnedSessionIds,
+      workStatusOpen: state.workStatusOpen,
+      workStatusHiddenSections: state.workStatusHiddenSections,
+      workStatusSectionOrder: state.workStatusSectionOrder,
+      workStatusExpandedSections: state.workStatusExpandedSections
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
   } catch {
@@ -121,6 +210,7 @@ interface WorkbenchUiStoreState extends PersistedLayout {
   commandPaletteOpen: boolean
   settingsOpen: boolean
   settingsTab: SettingsTab
+  workStatusOverlayOpen: boolean
   setSidebarOpen: (open: boolean) => void
   toggleSidebar: () => void
   setSidebarWidth: (width: number) => void
@@ -135,6 +225,13 @@ interface WorkbenchUiStoreState extends PersistedLayout {
   setExpandReasoningWhileStreaming: (enabled: boolean) => void
   setCodeBlockLineWrap: (enabled: boolean) => void
   togglePinSession: (id: string) => void
+  setWorkStatusOpen: (open: boolean) => void
+  setWorkStatusOverlayOpen: (open: boolean) => void
+  setWorkStatusSectionVisible: (id: WorkStatusSectionId, visible: boolean) => void
+  setWorkStatusHiddenSections: (ids: WorkStatusSectionId[]) => void
+  moveWorkStatusSection: (id: WorkStatusSectionId, direction: 'up' | 'down') => void
+  setWorkStatusSectionExpanded: (id: string, expanded: boolean) => void
+  resetWorkStatusSections: () => void
   resetLayout: () => void
   setCommandPaletteOpen: (open: boolean) => void
   toggleCommandPalette: () => void
@@ -148,6 +245,7 @@ export const useWorkbenchUiStore = create<WorkbenchUiStoreState>((set, get) => (
   commandPaletteOpen: false,
   settingsOpen: false,
   settingsTab: 'general',
+  workStatusOverlayOpen: false,
 
   setSidebarOpen: (sidebarOpen) => {
     set({ sidebarOpen })
@@ -229,11 +327,71 @@ export const useWorkbenchUiStore = create<WorkbenchUiStoreState>((set, get) => (
     saveLayout(get())
   },
 
+  setWorkStatusOpen: (workStatusOpen) => {
+    set({ workStatusOpen })
+    saveLayout(get())
+  },
+
+  setWorkStatusOverlayOpen: (workStatusOverlayOpen) => {
+    set({ workStatusOverlayOpen })
+  },
+
+  setWorkStatusSectionVisible: (id, visible) => {
+    const cur = get().workStatusHiddenSections
+    const next = visible
+      ? cur.filter((item) => item !== id)
+      : cur.includes(id)
+        ? cur
+        : [...cur, id]
+    set({ workStatusHiddenSections: next })
+    saveLayout(get())
+  },
+
+  setWorkStatusHiddenSections: (ids) => {
+    set({ workStatusHiddenSections: sanitizeWorkStatusHidden(ids) })
+    saveLayout(get())
+  },
+
+  moveWorkStatusSection: (id, direction) => {
+    const order = [...get().workStatusSectionOrder]
+    const idx = order.indexOf(id)
+    if (idx < 0) return
+    const targetIdx = direction === 'up' ? idx - 1 : idx + 1
+    if (targetIdx < 0 || targetIdx >= order.length) return
+    const tmp = order[idx]
+    order[idx] = order[targetIdx]
+    order[targetIdx] = tmp
+    set({ workStatusSectionOrder: order })
+    saveLayout(get())
+  },
+
+  setWorkStatusSectionExpanded: (id, expanded) => {
+    set({
+      workStatusExpandedSections: {
+        ...get().workStatusExpandedSections,
+        [id]: expanded
+      }
+    })
+    saveLayout(get())
+  },
+
+  resetWorkStatusSections: () => {
+    set({
+      workStatusHiddenSections: [],
+      workStatusSectionOrder: [...DEFAULT_WORK_STATUS_SECTION_ORDER],
+      workStatusExpandedSections: { ...DEFAULT_WORK_STATUS_EXPANDED }
+    })
+    saveLayout(get())
+  },
+
   resetLayout: () => {
     const curPinned = get().pinnedSessionIds
     set({
       ...DEFAULT_LAYOUT,
-      pinnedSessionIds: curPinned
+      pinnedSessionIds: curPinned,
+      workStatusHiddenSections: [],
+      workStatusSectionOrder: [...DEFAULT_WORK_STATUS_SECTION_ORDER],
+      workStatusExpandedSections: { ...DEFAULT_WORK_STATUS_EXPANDED }
     })
     saveLayout(get())
   },

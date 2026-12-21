@@ -33,6 +33,15 @@ export interface TelemetryTurnRow {
   toolCount: number
 }
 
+export interface TelemetryToolRow {
+  id: string
+  turnId: string
+  name: string
+  status: 'pending' | 'running' | 'success' | 'failed' | 'denied'
+  target: string
+  filePath: string | null
+}
+
 export interface SessionTelemetry {
   turnCount: number
   userTurns: number
@@ -56,6 +65,7 @@ export interface SessionTelemetry {
   lastTokensPerSec: number | null
   totalDurationMs: number
   toolsTotal: number
+  toolsRunning: number
   toolsExplore: number
   toolsEdit: number
   toolsRun: number
@@ -65,6 +75,7 @@ export interface SessionTelemetry {
   latestTurn: LatestTurnTelemetry | null
   composition: TelemetryComposition
   turnRows: TelemetryTurnRow[]
+  toolRows: TelemetryToolRow[]
 }
 
 const DEFAULT_CONTEXT_LIMITS: Record<ProviderId, number> = {
@@ -139,6 +150,37 @@ export function estimateTurnCostUsd(usage: UsageStats, provider: ProviderId, mod
   return (input * rate.input + output * rate.output + cacheRead * rate.cacheRead) / 1_000_000
 }
 
+const TOOL_TARGET_KEYS = ['command', 'cmd', 'pattern', 'query', 'url', 'path', 'file_path', 'description'] as const
+const MAX_TOOL_ROWS = 40
+
+function truncateLine(text: string, maxLen = 72): string {
+  const single = text.replace(/\s+/g, ' ').trim()
+  if (!single) return ''
+  return single.length > maxLen ? `${single.slice(0, maxLen - 1)}…` : single
+}
+
+function summarizeToolTarget(rawInput: string, filePath: string | null): string {
+  if (filePath && filePath.trim()) return filePath.trim()
+  const raw = rawInput.trim()
+  if (!raw) return ''
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>
+      for (const key of TOOL_TARGET_KEYS) {
+        const v = record[key]
+        if (typeof v === 'string' && v.trim()) {
+          return truncateLine(v)
+        }
+      }
+    }
+  } catch {
+    // not JSON; fall through to raw line summary
+  }
+  const firstLine = raw.split('\n').find((line) => line.trim().length > 0) ?? ''
+  return truncateLine(firstLine)
+}
+
 export function computeSessionTelemetry(
   turns: readonly ChatTurn[],
   provider: ProviderId,
@@ -166,6 +208,7 @@ export function computeSessionTelemetry(
   let reasoningChars = 0
 
   let toolsTotal = 0
+  let toolsRunning = 0
   let toolsExplore = 0
   let toolsEdit = 0
   let toolsRun = 0
@@ -174,6 +217,7 @@ export function computeSessionTelemetry(
   const fileSet = new Set<string>()
   const touchedFiles: string[] = []
   const turnRows: TelemetryTurnRow[] = []
+  const toolRows: TelemetryToolRow[] = []
 
   const recordFile = (path: string | null) => {
     if (!path || fileSet.has(path)) return
@@ -247,11 +291,22 @@ export function computeSessionTelemetry(
         if (phase === 'explore') toolsExplore += 1
         else if (phase === 'edit') toolsEdit += 1
         else if (phase === 'run') toolsRun += 1
-        if (part.tool.status === 'failed') toolsFailed += 1
+        if (part.tool.status === 'pending' || part.tool.status === 'running') toolsRunning += 1
+        else if (part.tool.status === 'failed') toolsFailed += 1
         else if (part.tool.status === 'denied') toolsDenied += 1
-        recordFile(extractToolFilePath(part.tool))
+        const filePath = extractToolFilePath(part.tool)
+        recordFile(filePath)
+        toolRows.push({
+          id: part.tool.id,
+          turnId: turn.id,
+          name: part.tool.name,
+          status: part.tool.status,
+          target: summarizeToolTarget(part.tool.input, filePath),
+          filePath
+        })
       } else if (part.kind === 'history-tools') {
-        for (const item of part.tools) {
+        for (let idx = 0; idx < part.tools.length; idx += 1) {
+          const item = part.tools[idx]
           toolsTotal += 1
           turnToolCount += 1
           toolChars += (item.input?.length ?? 0) + (item.output?.length ?? 0)
@@ -261,17 +316,24 @@ export function computeSessionTelemetry(
           else if (phase === 'run') toolsRun += 1
           if (item.status === 'failed') toolsFailed += 1
           else if (item.status === 'denied') toolsDenied += 1
-          if (item.input) {
-            recordFile(
-              extractToolFilePath({
+          const filePath = item.input
+            ? extractToolFilePath({
                 id: '00000000000000000000000000000000',
                 name: item.name,
                 status: item.status,
                 input: item.input,
                 output: item.output ?? ''
               })
-            )
-          }
+            : null
+          recordFile(filePath)
+          toolRows.push({
+            id: `${turn.id}:h:${idx}`,
+            turnId: turn.id,
+            name: item.name,
+            status: item.status,
+            target: summarizeToolTarget(item.input ?? '', filePath),
+            filePath
+          })
         }
       }
     }
@@ -318,6 +380,10 @@ export function computeSessionTelemetry(
   }
 
   turnRows.reverse()
+  toolRows.reverse()
+  if (toolRows.length > MAX_TOOL_ROWS) {
+    toolRows.length = MAX_TOOL_ROWS
+  }
 
   const totalChars = userChars + assistantChars + toolChars + reasoningChars
   const composition: TelemetryComposition =
@@ -372,6 +438,7 @@ export function computeSessionTelemetry(
     lastTokensPerSec,
     totalDurationMs,
     toolsTotal,
+    toolsRunning,
     toolsExplore,
     toolsEdit,
     toolsRun,
@@ -380,6 +447,7 @@ export function computeSessionTelemetry(
     touchedFiles,
     latestTurn,
     composition,
-    turnRows
+    turnRows,
+    toolRows
   }
 }

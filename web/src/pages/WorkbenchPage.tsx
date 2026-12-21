@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useChatStream } from '@/chat/useChatStream'
 import { SessionSidebar } from '@/components/chat/SessionSidebar'
 import { ChatPane } from '@/components/chat/ChatPane'
+import {
+  WORK_STATUS_REQUIRED_WIDTH,
+  WorkStatusSidebar
+} from '@/components/chat/WorkStatusSidebar'
 import { WorkbenchHeader } from '@/components/layout/WorkbenchHeader'
 import { ContextPanelRail } from '@/components/layout/ContextPanelRail'
 import { CommandPalette } from '@/components/ui/CommandPalette'
@@ -51,6 +55,9 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
   const dockBottomHeight = useWorkbenchUiStore((s) => s.dockBottomHeight)
   const settingsOpen = useWorkbenchUiStore((s) => s.settingsOpen)
   const settingsTab = useWorkbenchUiStore((s) => s.settingsTab)
+  const workStatusOpen = useWorkbenchUiStore((s) => s.workStatusOpen)
+  const workStatusOverlayOpen = useWorkbenchUiStore((s) => s.workStatusOverlayOpen)
+  const workStatusHiddenSections = useWorkbenchUiStore((s) => s.workStatusHiddenSections)
 
   const setSidebarOpen = useWorkbenchUiStore((s) => s.setSidebarOpen)
   const setSidebarWidth = useWorkbenchUiStore((s) => s.setSidebarWidth)
@@ -62,10 +69,13 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
   const setDockBottomHeight = useWorkbenchUiStore((s) => s.setDockBottomHeight)
   const setCommandPaletteOpen = useWorkbenchUiStore((s) => s.setCommandPaletteOpen)
   const setSettingsOpen = useWorkbenchUiStore((s) => s.setSettingsOpen)
+  const setWorkStatusOpen = useWorkbenchUiStore((s) => s.setWorkStatusOpen)
+  const setWorkStatusOverlayOpen = useWorkbenchUiStore((s) => s.setWorkStatusOverlayOpen)
 
   const chat = useChatStream(instanceName)
 
   const dockRef = useRef<WorkbenchDockHandle | null>(null)
+  const chatFrameRef = useRef<HTMLDivElement | null>(null)
   const openSeqRef = useRef(0)
 
   const [viewportWidth, setViewportWidth] = useState(() =>
@@ -74,6 +84,11 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
   const [viewportHeight, setViewportHeight] = useState(() =>
     typeof window !== 'undefined' ? window.innerHeight : 800
   )
+  const [chatFrameWidth, setChatFrameWidth] = useState(() => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+    const initialRight = dockOpen && dockPosition === 'right' ? dockRightWidth : 0
+    return Math.max(320, vw - (sidebarOpen ? sidebarWidth : 0) - initialRight - 48)
+  })
   const [mountedTabs, setMountedTabs] = useState<Record<DockTab, boolean>>(() => ({
     status: true,
     files: dockOpen && dockTab === 'files',
@@ -94,6 +109,14 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
   const [dragging, setDragging] = useState<'sidebar' | 'right' | 'bottom' | null>(null)
 
   const isDesktop = viewportWidth >= DESKTOP_MIN
+  const workStatusFits = isDesktop && chatFrameWidth >= WORK_STATUS_REQUIRED_WIDTH
+  const workStatusDockedVisible = isDesktop && workStatusFits && workStatusOpen
+  const workStatusOverlayVisible = isDesktop && !workStatusFits && workStatusOverlayOpen
+  const workStatusActive = isDesktop
+    ? workStatusDockedVisible || workStatusOverlayVisible
+    : mobileView === 'status'
+  const showHeaderContextUsage =
+    !workStatusActive || workStatusHiddenSections.includes('session')
 
   const instance = useMemo(
     () => instances.find((item) => item.name === instanceName),
@@ -147,6 +170,28 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
   }, [])
 
   useEffect(() => {
+    if (!isDesktop) return
+    const el = chatFrameRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const measure = (w: number) => {
+      if (w > 0) setChatFrameWidth(Math.round(w))
+    }
+    measure(el.getBoundingClientRect().width)
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (entry) measure(entry.contentRect.width)
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [isDesktop])
+
+  useEffect(() => {
+    if (workStatusFits && workStatusOverlayOpen) {
+      setWorkStatusOverlayOpen(false)
+    }
+  }, [workStatusFits, workStatusOverlayOpen, setWorkStatusOverlayOpen])
+
+  useEffect(() => {
     setFilesOpenFile(null)
     setGitOpenRoot(null)
     setPreviewOpenFile(null)
@@ -188,6 +233,36 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
     }
     setSidebarOpen(!sidebarOpen)
   }, [isDesktop, setSidebarOpen, sidebarOpen])
+
+  const handleToggleWorkStatus = useCallback(() => {
+    if (!isDesktop) {
+      setMobileView((prev) => (prev === 'status' ? 'chat' : 'status'))
+      return
+    }
+    if (workStatusFits) {
+      setWorkStatusOpen(!workStatusOpen)
+      return
+    }
+    setWorkStatusOverlayOpen(!workStatusOverlayOpen)
+  }, [
+    isDesktop,
+    setWorkStatusOpen,
+    setWorkStatusOverlayOpen,
+    workStatusFits,
+    workStatusOpen,
+    workStatusOverlayOpen
+  ])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === '.') {
+        event.preventDefault()
+        handleToggleWorkStatus()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [handleToggleWorkStatus])
 
   const handleCreateSession = useCallback(() => {
     const used = new Set(chat.sessions.map((item) => item.title.trim()))
@@ -341,13 +416,15 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
       statusTone={globalStatusTone}
       desktopUrl={desktopUrl}
       sidebarOpen={isDesktop ? sidebarOpen : mobileDrawerOpen}
-      contextOpen={isDesktop ? dockOpen && dockTab === 'status' : mobileView === 'status'}
+      workStatusOpen={workStatusActive}
+      showHeaderContextUsage={showHeaderContextUsage}
       showReconnect={chat?.connState === 'offline' || chat?.connState === 'error' || Boolean(chat?.remoteBusy)}
       canReset={Boolean(chat?.canReset)}
       onGoBack={onGoBack}
       onToggleSidebar={handleToggleSidebar}
       onCreateSession={handleCreateSession}
-      onToggleContext={() => openDockTab('status', true)}
+      onOpenContextDashboard={() => openDockTab('status', true)}
+      onToggleWorkStatus={handleToggleWorkStatus}
       onReconnect={chat?.reconnect}
       onResetSession={chat?.resetSession}
       onRefresh={() => void refresh()}
@@ -405,13 +482,35 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
             <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden pb-2">
               {/* Center Chat + optional Bottom Dock */}
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                <div className="oc-chat-frame oc-workspace-panel flex min-h-0 min-w-0 flex-1 flex-col">
-                  <ChatPane
-                    chat={chat}
+                <div
+                  ref={chatFrameRef}
+                  className="oc-chat-frame oc-workspace-panel relative flex min-h-0 min-w-0 flex-1 flex-row"
+                >
+                  <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                    <ChatPane
+                      chat={chat}
+                      instanceName={instanceName}
+                      onOpenFile={openFiles}
+                      onOpenDockTab={(tab) => openDockTab(tab, false)}
+                      onJumpToTurn={handleJumpToTurn}
+                    />
+                  </div>
+                  <WorkStatusSidebar
                     instanceName={instanceName}
-                    onOpenFile={openFiles}
+                    visible={workStatusFits ? workStatusDockedVisible : workStatusOverlayVisible}
+                    overlay={!workStatusFits}
+                    turnActive={Boolean(chat?.turnActive)}
+                    activeProvider={chat.activeProvider}
+                    activeModel={chat.activeModel}
+                    providers={chat.providers}
+                    telemetry={telemetry}
+                    onSelectProvider={chat.setProvider}
+                    onRefreshProviders={chat.refreshProviders}
                     onOpenDockTab={(tab) => openDockTab(tab, false)}
+                    onOpenFile={openFiles}
+                    onOpenGit={openGit}
                     onJumpToTurn={handleJumpToTurn}
+                    onRequestCloseOverlay={() => setWorkStatusOverlayOpen(false)}
                   />
                 </div>
 
@@ -645,6 +744,7 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
         onOpenDockTab={(tab) => openDockTab(tab, false)}
         onToggleSidebar={handleToggleSidebar}
         onToggleDock={() => setDockOpen(!dockOpen)}
+        onToggleWorkStatus={handleToggleWorkStatus}
         onGoBack={onGoBack}
       />
 
