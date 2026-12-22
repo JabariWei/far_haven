@@ -20,11 +20,10 @@ CLAUDE_FLAGS="${EXTRA_FLAGS} --password-store=gnome-libsecret"
 # Chrome/Chromium 额外加 --password-store=basic 避免刚开机时弹出 GNOME Keyring 解锁授权窗
 CHROME_FLAGS="${EXTRA_FLAGS} --password-store=basic --no-first-run --no-default-browser-check"
 # 无 GPU 时保留 SwiftShader 的 WebGL，普通网页交给软件合成器，避免模拟 GPU 合成整页。
+# Electron 桌面应用沿用 startwm.sh 中的 LIBGL_ALWAYS_SOFTWARE=1，避免触发 SwiftShader WebGL 回退警告。
 ELECTRON_FLAGS="${CLAUDE_FLAGS}"
 if [ ! -e /dev/dri/renderD128 ]; then
-  SWIFTSHADER_FLAGS=" --use-gl=angle --use-angle=swiftshader --disable-gpu-compositing"
-  CHROME_FLAGS+="${SWIFTSHADER_FLAGS}"
-  ELECTRON_FLAGS+="${SWIFTSHADER_FLAGS}"
+  CHROME_FLAGS+=" --use-gl=angle --use-angle=swiftshader --disable-gpu-compositing"
 fi
 if [ "$mode" = install ]; then mkdir -p "$APPS" "$H/Desktop"; fi
 work="$(mktemp -d)"
