@@ -1,0 +1,17 @@
+# FarHaven（远栖）专属加密出口桥接容器（VLESS + Vision + Reality -> 本地回环 SOCKS5/HTTP）
+# 复用本机已构建的 goldcage-work-net:latest（内置 sing-box v1.14.10），不改动宿主机代理，随 Docker 自动启动。
+#   docker compose -f compose.egress.yaml up -d
+
+name: farhaven-egress
+
+services:
+  egress:
+    image: ${EGRESS_IMAGE:-goldcage-work-net:latest}
+    container_name: farhaven-egress
+    restart: unless-stopped
+    entrypoint: ["sing-box", "run", "-c", "/etc/sing-box/egress.json"]
+    volumes:
+      - ./proxy/egress.json:/etc/sing-box/egress.json:ro
+    ports:
+      # 仅绑定本机回环，与宿主机其他代理完全隔离
+      - "127.0.0.1:${EGRESS_PORT:-17890}:17890"

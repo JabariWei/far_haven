@@ -6,6 +6,7 @@ instances/
 .env.local
 .goldcage-token
 proxy/sing-box.json
+proxy/egress.json
 compose.override.*
 .git/
 .DS_Store
