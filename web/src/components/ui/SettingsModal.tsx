@@ -8,6 +8,7 @@ import {
   RiCpuLine,
   RiComputerLine,
   RiExternalLinkLine,
+  RiFolderOpenLine,
   RiLayoutBottomLine,
   RiLayoutRightLine,
   RiLogoutBoxRLine,
@@ -29,6 +30,7 @@ import {
 } from '@/chat-protocol'
 import { THEME_FAMILIES } from '@/lib/theme/presets'
 import { useThemeStore } from '@/lib/theme/themeStore'
+import type { InstanceMountConfig } from '@/store/serverStore'
 import {
   useWorkbenchUiStore,
   type SettingsTab
@@ -43,6 +45,8 @@ export interface SettingsModalProps {
   instanceName: string
   instanceStatusLabel: string
   desktopUrl: string
+  mountConfig?: InstanceMountConfig
+  onOpenMount?: () => void
   refreshing: boolean
   providers: readonly ProviderInfo[]
   catalogs?: Partial<Record<ProviderId, ProviderCatalog>>
@@ -125,6 +129,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   instanceName,
   instanceStatusLabel,
   desktopUrl,
+  mountConfig,
+  onOpenMount,
   refreshing,
   providers,
   catalogs,
@@ -770,6 +776,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <RiArrowLeftLine className="h-3.5 w-3.5" />
                         返回实例列表
                       </button>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 rounded-xl bg-[var(--surface-muted)] p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 text-[13.5px] font-medium text-[var(--surface-foreground)]">
+                          <RiFolderOpenLine className="h-4 w-4 text-[var(--primary-base)]" />
+                          <span>本机目录挂载（/workspace/code）</span>
+                        </div>
+                        <p className="m-0 mt-1 truncate font-mono text-xs text-[var(--surface-muted-foreground)]" title={mountConfig?.enabled ? mountConfig.hostPath : undefined}>
+                          {mountConfig?.enabled && mountConfig.hostPath
+                            ? `${mountConfig.hostPath}（${mountConfig.readOnly ? '只读' : '读写'}）`
+                            : '未挂载，当前使用容器独立工作区'}
+                        </p>
+                      </div>
+                      {onOpenMount && (
+                        <button
+                          type="button"
+                          onClick={onOpenMount}
+                          className="oc-button shrink-0"
+                        >
+                          配置挂载
+                        </button>
+                      )}
                     </div>
                   </div>
 

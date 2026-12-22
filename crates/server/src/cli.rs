@@ -37,6 +37,7 @@ pub async fn run(args: &[String]) -> Result<i32, Box<dyn std::error::Error>> {
             instance::ensure_default_setup().map_err(|e| e.to_string())?;
             Ok(0)
         }
+        "_list-dirs" => Ok(crate::host_fs::run_list_dirs_cli(&args[1..])),
         "list" => {
             let json_mode = args.iter().any(|a| a == "--json");
             let list = instance::discover().map_err(|e| e.to_string())?;

@@ -98,6 +98,22 @@ def docker(argv):
         return
     if argv[:2] == ["image", "inspect"]:
         return
+    if argv[:1] == ["inspect"]:
+        env_path = Path("instances/work/.env")
+        fields = {}
+        if env_path.exists():
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                if "=" in line and not line.lstrip().startswith("#"):
+                    k, v = line.split("=", 1)
+                    fields[k.strip()] = v.strip().strip("'\"")
+        code_dir = fields.get("CODE_DIR", "")
+        code_mode = fields.get("CODE_DIR_MODE", "rw")
+        if code_dir:
+            rw = "false" if code_mode == "ro" else "true"
+            print(f"bind\t{code_dir}\t{rw}")
+        else:
+            print("volume\tgoldcage-work_scratch-code\ttrue")
+        return
     if argv[:1] == ["run"]:
         # DMI probe
         raise SystemExit(1)
@@ -131,6 +147,8 @@ def docker(argv):
             print(json.dumps(cfg))
             return
         if "up" in argv:
+            with open("compose.log", "a", encoding="utf-8") as f:
+                f.write(json.dumps(argv) + "\n")
             desktop_port = int(Path("desktop_port").read_text(encoding="utf-8"))
             Path("running").write_text(
                 f"goldcage-work\tnet\t127.0.0.1:{desktop_port}->3000/tcp\tguard-v2\tUp 5 seconds (healthy)\n"
@@ -334,6 +352,74 @@ def check(port, root, key, server_bin, env):
         log_rows = [json.loads(l) for l in (root / "exec.log").read_text(encoding="utf-8").splitlines() if l.strip()]
         proj_spawns = [r for r in log_rows if r.get("kind") == "exec" and r.get("mode") == "project"]
         assert len(proj_spawns) == 1, f"expected 1 persistent worker spawn, got {proj_spawns}"
+
+        # Host directory browsing and dynamic mount API
+        from urllib.parse import urlencode
+        browse_root = root / "host_projects"
+        (browse_root / "alpha").mkdir(parents=True)
+        (browse_root / "beta").mkdir()
+        (browse_root / ".secret").mkdir()
+        os.symlink(browse_root / "beta", browse_root / "sym")
+
+        dirs_resp = api("host/dirs")
+        assert isinstance(dirs_resp["roots"], list)
+        listed = api("host/dirs?" + urlencode({"path": str(browse_root)}))
+        names = [e["name"] for e in listed["listing"]["entries"]]
+        assert names == ["alpha", "beta"], names
+
+        mount_info = api("instances/work/mount")
+        assert mount_info["configured"]["enabled"] is False
+        assert mount_info["live"]["enabled"] is False
+        assert mount_info["containerPath"] == "/workspace/code"
+
+        # Dangerous and non-existent paths must be rejected
+        for bad_path in ("/", "/etc", str(root / "does-not-exist")):
+            api("instances/work/mount", 409, {"enabled": True, "hostPath": bad_path, "readOnly": False})
+
+        # Enable read-write mount dynamically on running instance
+        target_dir = str(browse_root / "alpha")
+        res = api("instances/work/mount", 202, {"enabled": True, "hostPath": target_dir, "readOnly": False})
+        assert res["applied"] is True and res["configured"]["enabled"] is True
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            m = api("instances/work/mount")
+            if m["job"] is None:
+                break
+            time.sleep(0.05)
+        assert m["configured"] == {"enabled": True, "hostPath": target_dir, "readOnly": False}, m
+        assert m["live"] == {"enabled": True, "hostPath": target_dir, "readOnly": False}, m
+        assert m["pendingRestart"] is False, m
+
+        compose_rows = [json.loads(l) for l in (root / "compose.log").read_text(encoding="utf-8").splitlines() if l.strip()]
+        assert any("--force-recreate" in r and "--no-deps" in r and "desktop" in r for r in compose_rows), compose_rows
+
+        env_txt = (root / "instances/work/.env").read_text(encoding="utf-8")
+        assert f"CODE_DIR={target_dir}" in env_txt
+        assert "CODE_DIR_MODE=rw" in env_txt
+
+        # Switch to read-only mount
+        api("instances/work/mount", 202, {"enabled": True, "hostPath": target_dir, "readOnly": True})
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            m = api("instances/work/mount")
+            if m["job"] is None:
+                break
+            time.sleep(0.05)
+        assert m["live"]["readOnly"] is True, m
+        assert "CODE_DIR_MODE=ro" in (root / "instances/work/.env").read_text(encoding="utf-8")
+
+        # Disable mount back to isolated volume
+        api("instances/work/mount", 202, {"enabled": False, "hostPath": "", "readOnly": False})
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            m = api("instances/work/mount")
+            if m["job"] is None:
+                break
+            time.sleep(0.05)
+        assert m["configured"]["enabled"] is False and m["live"]["enabled"] is False, m
+        env_txt = (root / "instances/work/.env").read_text(encoding="utf-8")
+        assert "CODE_DIR=\n" in env_txt
 
         # Logout cuts off immediately
         api("logout", 204, {})

@@ -1,10 +1,17 @@
 import { create } from 'zustand'
 
+export interface InstanceMountConfig {
+  enabled: boolean
+  hostPath: string
+  readOnly: boolean
+}
+
 export interface Instance {
   name: string
   port: number
   status: 'unknown' | 'stopped' | 'partial' | 'ready'
   job: string | null
+  mount?: InstanceMountConfig
 }
 
 // Editor draft registry (kept outside Zustand state to avoid re-renders on every keystroke).
@@ -79,6 +86,8 @@ interface ServerStoreState {
   authInitialized: boolean | null
   instances: Instance[]
   platform: string
+  canNativePick: boolean
+  inContainer: boolean
   refreshing: boolean
   error: string
   clear: () => void
@@ -96,6 +105,8 @@ export const useServerStore = create<ServerStoreState>((set, get) => ({
   authInitialized: null,
   instances: [],
   platform: '',
+  canNativePick: false,
+  inContainer: false,
   refreshing: false,
   error: '',
 
@@ -107,6 +118,8 @@ export const useServerStore = create<ServerStoreState>((set, get) => ({
       instances: [],
       error: '',
       platform: '',
+      canNativePick: false,
+      inContainer: false,
       refreshing: false
     })
   },
@@ -172,6 +185,8 @@ export const useServerStore = create<ServerStoreState>((set, get) => ({
       set({
         instances: Array.isArray(data.instances) ? data.instances : [],
         platform: typeof data.platform === 'string' ? data.platform : '',
+        canNativePick: Boolean(data.canNativePick),
+        inContainer: Boolean(data.inContainer),
         error: typeof data.dockerError === 'string' ? data.dockerError : ''
       })
     } catch (e) {

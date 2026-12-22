@@ -37,6 +37,7 @@ interface WorkbenchDockProps {
   gitOpenRoot: DockOpenRequest | null
   previewOpenFile: DockOpenRequest | null
   dirtyCount: number
+  mountRevision?: number
   terminalStatus: TerminalStatusPayload
   standalone?: boolean
   onSelectTab: (tab: DockTab) => void
@@ -70,6 +71,7 @@ export const WorkbenchDock = forwardRef<WorkbenchDockHandle, WorkbenchDockProps>
     gitOpenRoot,
     previewOpenFile,
     dirtyCount,
+    mountRevision = 0,
     terminalStatus,
     standalone = false,
     onToggleExpanded,
@@ -220,7 +222,7 @@ export const WorkbenchDock = forwardRef<WorkbenchDockHandle, WorkbenchDockProps>
             aria-hidden={activeTab !== 'files'}
           >
             <FilesPane
-              key={name}
+              key={`${name}-${mountRevision}`}
               name={name}
               active={activeTab === 'files'}
               openFile={filesOpenFile}
@@ -240,7 +242,7 @@ export const WorkbenchDock = forwardRef<WorkbenchDockHandle, WorkbenchDockProps>
             aria-hidden={activeTab !== 'git'}
           >
             <GitPane
-              key={name}
+              key={`${name}-${mountRevision}`}
               name={name}
               active={activeTab === 'git'}
               openRoot={gitOpenRoot}
@@ -258,7 +260,7 @@ export const WorkbenchDock = forwardRef<WorkbenchDockHandle, WorkbenchDockProps>
             aria-hidden={activeTab !== 'preview'}
           >
             <PreviewPane
-              key={name}
+              key={`${name}-${mountRevision}`}
               name={name}
               active={activeTab === 'preview'}
               openFile={previewOpenFile}

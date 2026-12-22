@@ -15,6 +15,8 @@ pub struct Instance {
     pub port: u16,
     pub volume: String,
     pub data_dir: String,
+    pub code_dir: String,
+    pub code_dir_read_only: bool,
     pub proxy: PathBuf,
 }
 
@@ -184,6 +186,8 @@ impl Instance {
             "" => "proxy/sing-box.json",
             v => v,
         };
+        let code_dir = env_file::get(&text, "CODE_DIR");
+        let code_dir_read_only = !code_dir.is_empty() && env_file::get(&text, "CODE_DIR_MODE") == "ro";
         Ok(Self {
             name: name.to_string(),
             project,
@@ -191,6 +195,8 @@ impl Instance {
             port,
             volume: volume.into(),
             data_dir: env_file::get(&text, "DATA_DIR").into(),
+            code_dir: code_dir.into(),
+            code_dir_read_only,
             proxy: proxy.into(),
         })
     }
@@ -339,6 +345,8 @@ impl NewInstance {
             port,
             volume,
             data_dir: String::new(),
+            code_dir: String::new(),
+            code_dir_read_only: false,
             proxy: proxy.into(),
         };
         instance.plan().await?;

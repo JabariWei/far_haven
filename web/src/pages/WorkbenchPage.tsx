@@ -10,6 +10,7 @@ import { WorkbenchHeader } from '@/components/layout/WorkbenchHeader'
 import { ContextPanelRail } from '@/components/layout/ContextPanelRail'
 import { CommandPalette } from '@/components/ui/CommandPalette'
 import { SettingsModal } from '@/components/ui/SettingsModal'
+import { HostMountModal } from '@/components/workbench/HostMountModal'
 import { WorkbenchDock, type DockOpenRequest, type WorkbenchDockHandle } from '@/components/workbench/WorkbenchDock'
 import { useServerStore } from '@/store/serverStore'
 import {
@@ -106,6 +107,8 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
   const [gitOpenRoot, setGitOpenRoot] = useState<DockOpenRequest | null>(null)
   const [previewOpenFile, setPreviewOpenFile] = useState<DockOpenRequest | null>(null)
   const [dirtyCount, setDirtyCount] = useState(0)
+  const [mountModalOpen, setMountModalOpen] = useState(false)
+  const [mountRevision, setMountRevision] = useState(0)
   const [terminalStatus, setTerminalStatus] = useState<TerminalStatusPayload>({
     state: 'connecting',
     label: '终端未启动'
@@ -496,6 +499,9 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
       showHeaderContextUsage={showHeaderContextUsage}
       showReconnect={chat?.connState === 'offline' || chat?.connState === 'error' || Boolean(chat?.remoteBusy)}
       canReset={Boolean(chat?.canReset)}
+      mountConfig={instance?.mount}
+      remounting={instance?.job === 'remounting'}
+      onOpenMount={() => setMountModalOpen(true)}
       onGoBack={onGoBack}
       onToggleSidebar={handleToggleSidebar}
       onCreateSession={handleCreateSession}
@@ -637,6 +643,7 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
                         gitOpenRoot={gitOpenRoot}
                         previewOpenFile={previewOpenFile}
                         dirtyCount={dirtyCount}
+                        mountRevision={mountRevision}
                         terminalStatus={terminalStatus}
                         onSelectTab={(tab) => openDockTab(tab, false)}
                         onToggleExpanded={toggleDockExpanded}
@@ -689,6 +696,7 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
                       gitOpenRoot={gitOpenRoot}
                       previewOpenFile={previewOpenFile}
                       dirtyCount={dirtyCount}
+                      mountRevision={mountRevision}
                       terminalStatus={terminalStatus}
                       onSelectTab={(tab) => openDockTab(tab, false)}
                       onToggleExpanded={toggleDockExpanded}
@@ -794,6 +802,7 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
                   gitOpenRoot={gitOpenRoot}
                   previewOpenFile={previewOpenFile}
                   dirtyCount={dirtyCount}
+                  mountRevision={mountRevision}
                   terminalStatus={terminalStatus}
                   onSelectTab={(tab) => openDockTab(tab, false)}
                   onTogglePosition={toggleDockPosition}
@@ -849,6 +858,11 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
         instanceName={instanceName}
         instanceStatusLabel={globalStatusLabel}
         desktopUrl={desktopUrl}
+        mountConfig={instance?.mount}
+        onOpenMount={() => {
+          setSettingsOpen(false)
+          setMountModalOpen(true)
+        }}
         refreshing={refreshing}
         providers={chat.providers}
         catalogs={chat.catalogs}
@@ -869,6 +883,19 @@ export function WorkbenchPage({ instanceName, onGoBack, onRequestLogout }: Workb
         onRefreshInstance={() => void refresh()}
         onGoBack={onGoBack}
         onLogout={onRequestLogout}
+      />
+
+      <HostMountModal
+        open={mountModalOpen}
+        onOpenChange={setMountModalOpen}
+        instanceName={instanceName}
+        onApplied={({ applied }) => {
+          void refresh()
+          setMountRevision((n) => n + 1)
+          if (applied) {
+            chat?.reconnect?.()
+          }
+        }}
       />
     </div>
   )

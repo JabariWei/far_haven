@@ -7,6 +7,7 @@ import {
   RiComputerLine,
   RiExternalLinkLine,
   RiFileList3Line,
+  RiFolderOpenLine,
   RiLoader4Line,
   RiLogoutBoxRLine,
   RiPlayLine,
@@ -16,6 +17,7 @@ import {
 import { toast } from 'sonner'
 import brandIcon from '../../../docs/assets/farhaven.png'
 import { ThemePicker } from '@/components/ui/ThemePicker'
+import { HostMountModal } from '@/components/workbench/HostMountModal'
 import { useServerStore, type Instance } from '@/store/serverStore'
 import { cn } from '@/lib/utils'
 
@@ -56,10 +58,11 @@ export function WorkspacePage({ onOpenWorkbench, onRequestLogout }: WorkspacePag
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [logs, setLogs] = useState('')
+  const [mountTarget, setMountTarget] = useState<string | null>(null)
 
   const readyCount = useMemo(() => instances.filter((i) => i.status === 'ready').length, [instances])
   const busy = useMemo(
-    () => instances.some((i) => i.job === 'starting' || i.job === 'stopping'),
+    () => instances.some((i) => i.job === 'starting' || i.job === 'stopping' || i.job === 'remounting'),
     [instances]
   )
 
@@ -229,7 +232,9 @@ export function WorkspacePage({ onOpenWorkbench, onRequestLogout }: WorkspacePag
                     ? '启动中'
                     : item.job === 'stopping'
                       ? '停止中'
-                      : STATUS_LABELS[item.status]
+                      : item.job === 'remounting'
+                        ? '挂载中'
+                        : STATUS_LABELS[item.status]
                 const dotColor =
                   item.status === 'ready'
                     ? 'bg-[var(--status-success)]'
@@ -263,10 +268,29 @@ export function WorkspacePage({ onOpenWorkbench, onRequestLogout }: WorkspacePag
                       <code className="font-mono text-[var(--surface-foreground)]">127.0.0.1:{item.port}</code>
                     </div>
 
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-[calc(0.4375rem*var(--oc-corners,1))] bg-[var(--surface-muted)] border border-[var(--oc-edge-muted)] text-xs">
+                      <span className="shrink-0 text-[var(--surface-muted-foreground)]">本机挂载</span>
+                      {item.mount?.enabled && item.mount.hostPath ? (
+                        <code
+                          className="truncate font-mono text-[var(--surface-foreground)]"
+                          title={`${item.mount.hostPath}（${item.mount.readOnly ? '只读' : '读写'}）`}
+                        >
+                          {item.mount.hostPath.replace(/\/+$/, '').split('/').pop() || item.mount.hostPath}
+                          {item.mount.readOnly ? '（只读）' : ''}
+                        </code>
+                      ) : (
+                        <span className="text-[var(--surface-muted-foreground)]">未开启</span>
+                      )}
+                    </div>
+
                     <div className="min-h-[34px] text-xs leading-relaxed">
                       {item.job === 'starting' ? (
                         <p className="m-0 text-[var(--surface-muted-foreground)]">
                           首次构建镜像可能需要数十分钟，可稍后回来查看。
+                        </p>
+                      ) : item.job === 'remounting' ? (
+                        <p className="m-0 text-[var(--surface-muted-foreground)]">
+                          正在热重建桌面容器以应用本机目录挂载…
                         </p>
                       ) : item.job && item.job !== 'stopping' ? (
                         <p className="m-0 text-[var(--status-error)]" role="alert">
@@ -285,15 +309,26 @@ export function WorkspacePage({ onOpenWorkbench, onRequestLogout }: WorkspacePag
 
                     <div className="mt-auto flex flex-col gap-2.5 pt-2 border-t border-[var(--oc-edge-muted)]">
                       <div className="flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          disabled={pending}
-                          onClick={() => openDialog('logs', item)}
-                          className="inline-flex items-center gap-1 text-xs text-[var(--surface-muted-foreground)] hover:text-[var(--surface-foreground)] cursor-pointer transition-colors"
-                        >
-                          <RiFileList3Line className="w-3.5 h-3.5" />
-                          <span>查看日志</span>
-                        </button>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            disabled={pending}
+                            onClick={() => openDialog('logs', item)}
+                            className="inline-flex items-center gap-1 text-xs text-[var(--surface-muted-foreground)] hover:text-[var(--surface-foreground)] cursor-pointer transition-colors"
+                          >
+                            <RiFileList3Line className="w-3.5 h-3.5" />
+                            <span>查看日志</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={pending || Boolean(serverError)}
+                            onClick={() => setMountTarget(item.name)}
+                            className="inline-flex items-center gap-1 text-xs text-[var(--surface-muted-foreground)] hover:text-[var(--surface-foreground)] cursor-pointer transition-colors"
+                          >
+                            <RiFolderOpenLine className="w-3.5 h-3.5" />
+                            <span>本机挂载</span>
+                          </button>
+                        </div>
                         <div className="flex items-center gap-1.5">
                           {(item.status === 'ready' || item.status === 'partial') && (
                             <button
@@ -512,6 +547,17 @@ export function WorkspacePage({ onOpenWorkbench, onRequestLogout }: WorkspacePag
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
+
+      <HostMountModal
+        open={mountTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setMountTarget(null)
+        }}
+        instanceName={mountTarget ?? ''}
+        onApplied={() => {
+          void refresh()
+        }}
+      />
     </div>
   )
 }

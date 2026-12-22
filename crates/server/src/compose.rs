@@ -2,6 +2,7 @@ use crate::{
     Result,
     instance::{Instance, discover},
 };
+use serde::Serialize;
 use serde_json::Value;
 use std::{
     env, fs,
@@ -21,6 +22,14 @@ pub struct PlanInfo {
     pub port: u16,
     pub storage: &'static str,
     pub source: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveCodeMount {
+    pub enabled: bool,
+    pub host_path: String,
+    pub read_only: bool,
 }
 
 pub(crate) fn agent_bin() -> String {
@@ -56,6 +65,7 @@ pub(crate) fn docker() -> Command {
         "DESKTOP_DIR",
         "DOWNLOADS_DIR",
         "CODE_DIR",
+        "CODE_DIR_MODE",
         "LICENSE_KEY",
         "MEM_LIMIT",
         "UI_TITLE",
@@ -496,6 +506,95 @@ impl Instance {
         match exit(self.dc().args(["stop", "desktop", "net"]), 120).await? {
             0 => Ok(()),
             _ => Err("停止失败，请检查 Docker 服务和实例配置"),
+        }
+    }
+
+    pub async fn live_code_mount(&self) -> Option<LiveCodeMount> {
+        let container = format!("{}-desktop-1", self.project);
+        let fmt = r#"{{range .Mounts}}{{if eq .Destination "/workspace/code"}}{{.Type}}	{{if eq .Type "volume"}}{{.Name}}{{else}}{{.Source}}{{end}}	{{.RW}}{{end}}{{end}}"#;
+        let raw = capture(
+            docker().args(["inspect", "-f", fmt, &container]),
+            4096,
+            "无法读取当前挂载状态",
+        )
+        .await
+        .ok()?;
+        let line = raw.trim();
+        if line.is_empty() {
+            return None;
+        }
+        let mut parts = line.splitn(3, '\t');
+        let kind = parts.next()?;
+        let source = parts.next().unwrap_or("");
+        let rw = parts.next().unwrap_or("true");
+        match kind {
+            "bind" => {
+                let host_path = source
+                    .strip_prefix("/host_mnt")
+                    .unwrap_or(source)
+                    .to_string();
+                Some(LiveCodeMount {
+                    enabled: true,
+                    host_path,
+                    read_only: rw != "true",
+                })
+            }
+            "volume" => Some(LiveCodeMount {
+                enabled: false,
+                host_path: String::new(),
+                read_only: false,
+            }),
+            _ => None,
+        }
+    }
+
+    pub async fn remount_desktop(&self) -> Result<()> {
+        let image = self.plan().await?;
+        let lines = running().await?;
+        let (mut net_healthy, mut desktop_running) = (false, false);
+        for row in lines.lines() {
+            let mut parts = row.split('\t');
+            if parts.next() != Some(self.project.as_str()) {
+                continue;
+            }
+            match parts.next() {
+                Some("net") => {
+                    let _ports = parts.next();
+                    let guarded = parts.next() == Some("guard-v2");
+                    let healthy = parts.next().is_some_and(|s| s.contains("(healthy)"));
+                    net_healthy = guarded && healthy;
+                }
+                Some("desktop") => desktop_running = true,
+                _ => (),
+            }
+        }
+        if !net_healthy && !desktop_running {
+            return Ok(());
+        }
+        if net_healthy {
+            let mut dc = self.dc();
+            if self.check_dmi_flag(&image).await? {
+                dc.args(["-f", "compose.dmi.yaml"]);
+            }
+            if exit(
+                dc.args([
+                    "up",
+                    "-d",
+                    "--no-build",
+                    "--no-deps",
+                    "--force-recreate",
+                    "desktop",
+                ]),
+                300,
+            )
+            .await?
+                != 0
+            {
+                return Err("重新挂载桌面容器失败，请检查挂载目录与 Docker 日志");
+            }
+            self.wait_ready().await
+        } else {
+            self.start().await
         }
     }
 

@@ -6,8 +6,11 @@ import {
   RiDeleteBinLine,
   RiEditBoxLine,
   RiExternalLinkLine,
+  RiFolder3Line,
+  RiFolderOpenLine,
   RiLayoutLeftLine,
   RiLayoutRight2Line,
+  RiLoader4Line,
   RiMoreLine,
   RiRefreshLine,
   RiSettings3Line
@@ -15,6 +18,7 @@ import {
 import { PROVIDER_IDS, PROVIDER_LABELS, type ProviderId, type ProviderInfo } from '@/chat-protocol'
 import { ContextUsagePill } from '@/components/chat/ContextUsagePill'
 import type { SessionTelemetry } from '@/chat/usageTelemetry'
+import type { InstanceMountConfig } from '@/store/serverStore'
 import type { SettingsTab } from '@/store/workbenchUiStore'
 import { cn } from '@/lib/utils'
 
@@ -33,6 +37,9 @@ interface WorkbenchHeaderProps {
   showHeaderContextUsage: boolean
   showReconnect?: boolean
   canReset?: boolean
+  mountConfig?: InstanceMountConfig
+  remounting?: boolean
+  onOpenMount?: () => void
   onGoBack: () => void
   onToggleSidebar: () => void
   onCreateSession: (provider?: ProviderId) => void
@@ -76,6 +83,9 @@ export function WorkbenchHeader({
   showHeaderContextUsage,
   showReconnect = false,
   canReset = false,
+  mountConfig,
+  remounting = false,
+  onOpenMount,
   onGoBack,
   onToggleSidebar,
   onCreateSession,
@@ -269,9 +279,56 @@ export function WorkbenchHeader({
           )}
         </div>
 
-        {/* Right: reconnect (only on error) + context ring % + rail-aligned toggle icon */}
+        {/* Right: mount badge + reconnect (only on error) + context ring % + rail-aligned toggle icon */}
         <div className="flex shrink-0 items-center">
           <div className="flex shrink-0 items-center gap-1 pr-1">
+            {onOpenMount && (() => {
+              const mounted = Boolean(mountConfig?.enabled && mountConfig.hostPath)
+              const baseName = mounted
+                ? mountConfig!.hostPath.replace(/\/+$/, '').split('/').pop() || mountConfig!.hostPath
+                : ''
+              const tipLabel = remounting
+                ? '正在重新挂载本机目录…'
+                : mounted
+                  ? `已挂载：${mountConfig!.hostPath}（${mountConfig!.readOnly ? '只读' : '读写'}）· 点击管理`
+                  : '挂载本机文件夹到 /workspace/code'
+              return (
+                <HeaderTip label={tipLabel}>
+                  <button
+                    type="button"
+                    onClick={onOpenMount}
+                    className={cn(
+                      'inline-flex h-6 max-w-[168px] cursor-pointer items-center gap-1.5 rounded-full border px-2 text-[11px] transition-colors',
+                      remounting
+                        ? 'border-[color-mix(in_srgb,var(--primary-base)_35%,transparent)] bg-[color-mix(in_srgb,var(--primary-base)_10%,transparent)] text-[var(--primary-base)]'
+                        : mounted
+                          ? 'border-[var(--oc-edge-muted)] bg-[var(--surface-muted)] text-[var(--surface-foreground)] hover:border-[var(--interactive-border-hover)]'
+                          : 'border-transparent text-[var(--surface-muted-foreground)] hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)]'
+                    )}
+                  >
+                    {remounting ? (
+                      <RiLoader4Line className="h-3 w-3 shrink-0 animate-spin" />
+                    ) : mounted ? (
+                      <>
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-success)]" aria-hidden="true" />
+                        <RiFolderOpenLine className="h-3 w-3 shrink-0 text-[var(--surface-muted-foreground)]" />
+                      </>
+                    ) : (
+                      <RiFolder3Line className="h-3 w-3 shrink-0" />
+                    )}
+                    <span className="truncate font-mono">
+                      {remounting ? '挂载中…' : mounted ? baseName : '挂载本机'}
+                    </span>
+                    {!remounting && mounted && mountConfig?.readOnly && (
+                      <span className="shrink-0 rounded bg-[color-mix(in_srgb,var(--surface-foreground)_8%,transparent)] px-1 text-[10px] font-sans text-[var(--surface-muted-foreground)]">
+                        只读
+                      </span>
+                    )}
+                  </button>
+                </HeaderTip>
+              )
+            })()}
+
             {showReconnect && onReconnect && (
               <button
                 type="button"

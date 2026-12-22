@@ -115,7 +115,7 @@ services:
       - ${SKILLS_DIR:-scratch-skills}:/skills
       - ${DESKTOP_DIR:-scratch-desktop}:/workspace/Desktop
       - ${DOWNLOADS_DIR:-scratch-downloads}:/workspace/Downloads
-      - ${CODE_DIR:-scratch-code}:/workspace/code
+      - ${CODE_DIR:-scratch-code}:/workspace/code:${CODE_DIR_MODE:-rw}
     mem_limit: ${MEM_LIMIT:-8g}
     restart: unless-stopped
 

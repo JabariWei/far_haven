@@ -2,6 +2,7 @@ mod auth;
 mod cli;
 mod compose;
 mod env_file;
+mod host_fs;
 mod http;
 mod instance;
 

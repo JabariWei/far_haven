@@ -6,12 +6,12 @@ pub mod ws;
 use crate::{
     Api, App,
     auth::AuthStore,
-    compose,
+    compose, env_file, host_fs,
     instance::{self, Instance, NewInstance},
 };
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Request, State},
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::Response,
@@ -194,11 +194,23 @@ async fn list(State(app): State<App>) -> Api<Json<Value>> {
             Err(_) => "unknown",
         };
         let job = app.jobs.lock().unwrap().get(&item.name).copied();
-        rows.push(json!({"name": item.name, "port": item.port, "status": status, "job": job}));
+        rows.push(json!({
+            "name": item.name,
+            "port": item.port,
+            "status": status,
+            "job": job,
+            "mount": {
+                "enabled": !item.code_dir.is_empty(),
+                "hostPath": item.code_dir,
+                "readOnly": item.code_dir_read_only,
+            },
+        }));
     }
     Ok(Json(json!({
         "instances": rows,
         "dockerError": running.err(),
+        "canNativePick": host_fs::can_native_pick(),
+        "inContainer": compose::in_container(),
         "platform": env::var("GOLDCAGE_HOST_PLATFORM")
             .ok()
             .filter(|s| !s.is_empty())
@@ -261,6 +273,194 @@ async fn logs(Path(name): Path<String>) -> Api<String> {
         .map_err(conflict)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetMountRequest {
+    enabled: bool,
+    #[serde(default)]
+    host_path: String,
+    #[serde(default)]
+    read_only: bool,
+    #[serde(default = "default_true")]
+    apply_now: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+struct HostDirsQuery {
+    path: Option<String>,
+    #[serde(default)]
+    hidden: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PickFolderRequest {
+    #[serde(default)]
+    initial_path: Option<String>,
+}
+
+fn mount_config_json(item: &Instance) -> Value {
+    json!({
+        "enabled": !item.code_dir.is_empty(),
+        "hostPath": item.code_dir,
+        "readOnly": item.code_dir_read_only,
+    })
+}
+
+async fn get_mount(State(app): State<App>, Path(name): Path<String>) -> Api<Json<Value>> {
+    let item = Instance::load(&name).map_err(conflict)?;
+    let status = match compose::running().await {
+        Ok(lines) => compose::status(&item, &lines).await,
+        Err(_) => "unknown",
+    };
+    let job = app.jobs.lock().unwrap().get(&item.name).copied();
+    let live = if status != "stopped" {
+        item.live_code_mount().await
+    } else {
+        None
+    };
+    let configured = compose::LiveCodeMount {
+        enabled: !item.code_dir.is_empty(),
+        host_path: item.code_dir.clone(),
+        read_only: item.code_dir_read_only,
+    };
+    let pending_restart = live.as_ref().is_some_and(|l| l != &configured);
+    Ok(Json(json!({
+        "configured": mount_config_json(&item),
+        "live": live,
+        "containerPath": "/workspace/code",
+        "status": status,
+        "job": job,
+        "pendingRestart": pending_restart,
+        "canNativePick": host_fs::can_native_pick(),
+        "inContainer": compose::in_container(),
+    })))
+}
+
+async fn set_mount(
+    State(app): State<App>,
+    Path(name): Path<String>,
+    Json(input): Json<SetMountRequest>,
+) -> Api<(StatusCode, Json<Value>)> {
+    let lock = app
+        .writer
+        .clone()
+        .try_lock_owned()
+        .map_err(|_| conflict("另一项变更正在进行，请稍后重试"))?;
+    let prev = Instance::load(&name).map_err(conflict)?;
+    let prev_dir = prev.code_dir.clone();
+    let prev_mode = if !prev_dir.is_empty() && prev.code_dir_read_only {
+        "ro"
+    } else {
+        ""
+    };
+
+    let (next_dir, next_mode) = if input.enabled {
+        let verified = host_fs::verify_host_dir(&input.host_path)
+            .await
+            .map_err(conflict)?;
+        let mode = if input.read_only { "ro" } else { "rw" };
+        (verified, mode)
+    } else {
+        (String::new(), "")
+    };
+
+    env_file::set(&prev.env, "CODE_DIR", &next_dir).map_err(conflict)?;
+    if let Err(msg) = env_file::set(&prev.env, "CODE_DIR_MODE", next_mode) {
+        let _ = env_file::set(&prev.env, "CODE_DIR", &prev_dir);
+        return Err(conflict(msg));
+    }
+
+    let updated = match Instance::load(&name) {
+        Ok(item) => item,
+        Err(msg) => {
+            let _ = env_file::set(&prev.env, "CODE_DIR", &prev_dir);
+            let _ = env_file::set(&prev.env, "CODE_DIR_MODE", prev_mode);
+            return Err(conflict(msg));
+        }
+    };
+    if let Err(msg) = updated.plan().await {
+        let _ = env_file::set(&prev.env, "CODE_DIR", &prev_dir);
+        let _ = env_file::set(&prev.env, "CODE_DIR_MODE", prev_mode);
+        return Err(conflict(msg));
+    }
+
+    let status = match compose::running().await {
+        Ok(lines) => compose::status(&updated, &lines).await,
+        Err(_) => "unknown",
+    };
+
+    if !input.apply_now || status == "stopped" {
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "applied": false,
+                "status": status,
+                "configured": mount_config_json(&updated),
+            })),
+        ));
+    }
+
+    let configured = mount_config_json(&updated);
+    app.jobs.lock().unwrap().insert(name.clone(), "remounting");
+    app.projects.evict(&name).await;
+    let app_task = Arc::clone(&app);
+    tokio::spawn(async move {
+        let _lock = lock;
+        let result = updated.remount_desktop().await;
+        let mut jobs = app_task.jobs.lock().unwrap();
+        match result {
+            Ok(()) => {
+                jobs.remove(&name);
+            }
+            Err(msg) => {
+                jobs.insert(name, msg);
+            }
+        }
+    });
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "applied": true,
+            "job": "remounting",
+            "status": status,
+            "configured": configured,
+        })),
+    ))
+}
+
+async fn list_host_dirs(Query(query): Query<HostDirsQuery>) -> Api<Json<Value>> {
+    let roots = host_fs::host_roots();
+    let listing = if let Some(path) = query.path.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(host_fs::browse_dirs(path, query.hidden).await.map_err(conflict)?)
+    } else {
+        None
+    };
+    Ok(Json(json!({
+        "roots": roots,
+        "listing": listing,
+        "canNativePick": host_fs::can_native_pick(),
+        "inContainer": compose::in_container(),
+    })))
+}
+
+async fn pick_host_folder(
+    body: Option<Json<PickFolderRequest>>,
+) -> Api<Json<Value>> {
+    let initial = body.and_then(|b| b.0.initial_path);
+    let picked = host_fs::pick_native_folder(initial.as_deref())
+        .await
+        .map_err(conflict)?;
+    Ok(Json(json!({
+        "cancelled": picked.is_none(),
+        "path": picked,
+    })))
+}
+
 pub fn router(auth: AuthStore) -> Router {
     let app = Arc::new(Server {
         auth,
@@ -274,7 +474,10 @@ pub fn router(auth: AuthStore) -> Router {
     Router::new()
         .route("/api/logout", post(logout))
         .route("/api/instances", get(list).post(create))
+        .route("/api/host/dirs", get(list_host_dirs))
+        .route("/api/host/pick-folder", post(pick_host_folder))
         .route("/api/instances/{name}/logs", get(logs))
+        .route("/api/instances/{name}/mount", get(get_mount).post(set_mount))
         .route(
             "/api/instances/{name}/project",
             post(project::handle).layer(DefaultBodyLimit::max(MAX_PROJECT_BODY)),
